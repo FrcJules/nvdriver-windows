@@ -6027,6 +6027,84 @@ mod tests {
             fields.merge_18b7(pre_18b7).to_le_bytes()
         );
 
+        // Independent one-bit-at-a-time mapping assertions (verified against 141950d0b..ed1):
+        // flags_1874 bits 0..1 -> +0x189f bits 0..1
+        assert_eq!(
+            BasePrivateFields {
+                flags_1874: 0x1,
+                ..Default::default()
+            }
+            .merge_189f(0),
+            0x0000_0001
+        );
+        assert_eq!(
+            BasePrivateFields {
+                flags_1874: 0x2,
+                ..Default::default()
+            }
+            .merge_189f(0),
+            0x0000_0002
+        );
+        // flags_04 >> 5 -> +0x189f bits 2..7 (src bits 7..12)
+        for src_bit in 7u32..=12 {
+            let expected = 1u32 << (src_bit - 5);
+            assert_eq!(
+                BasePrivateFields {
+                    flags_04: 1u32 << src_bit,
+                    ..Default::default()
+                }
+                .merge_189f(0),
+                expected
+            );
+        }
+        // byte_188c bit 0 -> +0x189f bit 8; flags_04 bit 13 -> bit 9; byte_1878 != 0 -> bit 14
+        assert_eq!(
+            BasePrivateFields {
+                byte_188c: 1,
+                ..Default::default()
+            }
+            .merge_189f(0),
+            0x0000_0100
+        );
+        assert_eq!(
+            BasePrivateFields {
+                flags_04: 1 << 13,
+                ..Default::default()
+            }
+            .merge_189f(0),
+            0x0000_0200
+        );
+        assert_eq!(
+            BasePrivateFields {
+                byte_1878: 7,
+                ..Default::default()
+            }
+            .merge_189f(0),
+            0x0000_4000
+        );
+        // flags_04 bit 16 -> +0x189f bit 19; bit 17 -> bit 21; bits 20..23 -> bits 25..28
+        for (src_bit, dst_bit) in [(16, 19), (17, 21), (20, 25), (21, 26), (22, 27), (23, 28)] {
+            assert_eq!(
+                BasePrivateFields {
+                    flags_04: 1u32 << src_bit,
+                    ..Default::default()
+                }
+                .merge_189f(0),
+                1u32 << dst_bit
+            );
+        }
+        // flags_04 >> 3 -> +0x18b7 bits 1..3 (src bits 4..6)
+        for (src_bit, dst_bit) in [(4, 1), (5, 2), (6, 3)] {
+            assert_eq!(
+                BasePrivateFields {
+                    flags_04: 1u32 << src_bit,
+                    ..Default::default()
+                }
+                .merge_18b7(0),
+                1u32 << dst_bit
+            );
+        }
+
         // Verify untouched bits in +0x189f and +0x18b7 are preserved.
         let untouched_189f = 0xe1d7_bc00u32;
         assert_eq!(

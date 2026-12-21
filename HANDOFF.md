@@ -4,6 +4,36 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 2026-12-21 09:18 UTC · 756 (Perf Exp 4 Pre-Bringup) · Deploying Exp 2 + `active_channel_mask` (`nvdriver_wddm.sys` SHA-256 `402cc366d3fb2a23916fe71ed31a77d1b884a78a78a743563d675125c98b35de`)
+
+Exp 3 (`Exp 2 + GpMapCache`) measured `482.74 / 482.72 FPS` on Togges (neutral vs Exp 2 `483.00 / 482.61 FPS`); reverted `GpMapCache`. All 4 live 1080p screenshots captured cleanly (`cyberpunk.png`, `togges.png`, `goose.png`, `wobbly.png`) with 0 TDRs/errors. Deploying Exp 4 (`Exp 2` lockless empty-queue check + zero-delay active fence scan + `active_channel_mask: AtomicU64` in `scan_channel_fences`, 6/6 gates, `largest_stack: 1000`, `0 SIMD`) to `C:\Temp\pkg_exp4` and running full matched 3-repeat benchmarks + in-world screenshots across all 4 required games.
+
+---
+
+## 2026-12-21 09:06 UTC · 755 (Perf Exp 3 Pre-Bringup) · Deploying Exp 2 + `GpMapCache` (`nvdriver_wddm.sys` SHA-256 `4b50369179e07dc89d9b72d44fff012f7f1911a3a11289c1a4e19e4825e13974`)
+
+Exp 2 (`e39c3303`) measured Cyberpunk 2077 `71.871 FPS` and Togges 1080p uncapped D3D12 `550.80 / 483.00 / 482.61 FPS` (median `483.00 FPS`, `p99 360.05–367.73 FPS`, `sync=0`, 0 TDRs/errors). Deploying Exp 3 (`Exp 2 + GpMapCache` persistent UMD GPFIFO mapping cache, 6/6 gates, `largest_stack: 1000`, `0 SIMD`) into `C:\Temp\pkg_exp3` to measure its impact on the high-FPS Togges D3D12 submission path.
+
+---
+
+## 2026-12-21 09:01 UTC · 754 (Perf Exp 2 Pre-Bringup) · Deploying poller fast-path (`nvdriver_wddm.sys` SHA-256 `e39c3303b8159c34b9ef2d8976eeda083267986c9a8aee8895924e2216a63834`)
+
+Exp 1 (`GpMapCache`) measured `71.303 FPS` on Cyberpunk 2077 vs `72.811 FPS` baseline (`-2.0%`, rejected & reverted). Live counter profiling showed `process(system) = 102%` (poller spinning) and `17.5%` kernel time across 16 vCPUs. Deploying Exp 2 (`perf/exp2-poller-fastpath` on `origin/main` `579bf4d`: lockless empty-queue check skipping `KMUTEX` acquire in `service_deferred_submissions` + zero-delay active fence scan in `hw_completion_poller`; 6/6 gates, `largest_stack: 1000`, `0 SIMD`) into `C:\Temp\pkg_exp2` and benchmarking Cyberpunk 2077 + Togges uncapped 1080p D3D12.
+
+---
+
+## 2026-12-21 08:54 UTC · 753 (Perf Exp 1 Pre-Bringup) · Deploying `GpMapCache` (`nvdriver_wddm.sys` SHA-256 `c361bffc7a5a865c9727f26afddbaf6a94d859d7f72a7b058046fc85ed5386a6`)
+
+Baseline `437099f` (`main` + PR #118) ran all 4 games cleanly on RTX 5090 MTT 1080p60 with 0 TDRs/errors: Cyberpunk 2077 2.51 `72.811 FPS` (`min 61.88`, `max 94.19`, 4,685 frames), Togges D3D12 `120.79 FPS` (`sync=0`), Untitled Goose Game D3D11 `60.00 FPS` (`sync=1`), Wobbly Life D3D11 `60.00 FPS` (`sync=1`). Deploying Perf Exp 1 (`perf/exp1-gp-map-cache` on `origin/main` `579bf4d`, `GpMapCache` + `PT_GEN` persistent UMD GPFIFO page mapping cache eliminating per-submit `MmMapIoSpaceEx`/`MmUnmapIoSpace` IPI shootdowns; 6/6 gates, `largest_stack: 1000`, `0 SIMD`) to `C:\Temp\pkg_exp1` and measuring Cyberpunk 2077 2.51 A/B.
+
+---
+
+## 2026-12-21 08:44 UTC · 752 (Pre-Bringup) · Deploying 437099f (`nvdriver_wddm.sys` SHA-256 `670cd5b794b1211afb9110b8643febe48a26fd90f34894234b27f69e0bcf89fe`) on RTX 5090 MTT
+
+Pre-bringup checkpoint before switching `win10` from stock `621.01` to clean `main`-based candidate `437099f` (`origin/main` `e80eca1` + PR #118, `nvdriver_wddm.sys` 390,656 bytes, SHA-256 `670cd5b794b1211afb9110b8643febe48a26fd90f34894234b27f69e0bcf89fe`, 6/6 validation gates, `largest_stack: 1000`, `0 SIMD`). Guest state: RTX 5090 (`GB202`), MTT `1920x1080 60Hz`, `Audiosrv` stopped & disabled, `LogonUI=0`. Staging to `C:\Temp\pkg_751` via `tools\package_driver.ps1 -Sign -StageHostUmdData` and installing via `tools\install_driver.ps1`. Plan: verify clean start/desktop/0 faults, capture matched 3-repeat benchmarks + live in-world screenshots across Cyberpunk 2077 2.51 High, Togges D3D12, Untitled Goose Game D3D11, and Wobbly Life D3D11, then execute optimization campaign toward `> 2×` stock.
+
+---
+
 ## 2026-12-21 08:33 UTC · 751 · UMDRIVERPRIVATE A28/A29 CachedPrivateBlob & state_lock A34 snapshot
 
 Work branch based on 750. Static disassembly (`a28a29_1077.txt`) on 621.01. Implemented `CachedPrivateBlob` (`141976050`, `141957328..457` lazy init, bounds, failure cleanup, zero-fill) in `src/nvidia/src/rmapi/mod.rs` with zero vendor data, and protected the live `WideMemoryFields` snapshot in `dxgk_ddi_query_adapter_info` under `ctx.state_lock`. Signed 621.01 still owns the RTX 5090 and HDMI/MTT clone, System record 54854. Next: push `state_lock` fix to PR #117, merge PR #117 once Greptile approves, open isolated PR for 748–751, and continue offline parity closure.
@@ -6154,3 +6184,7 @@ All final live-silicon parity gaps have been closed and verified end-to-end on V
   - `llama.cpp` CUDA 13.5 (`Qwen4-35B-A3B-UD-Q4_K_XL`, `-ngl 99 -fa on`, `n_ctx=201216`): **`57.58 tok/s`**, **15 CUDA Graphs reused**, **0 reallocs**.
   - Vulkan 1.4: **`vkCreateInstance=0`, `physical_devices=1`** (RTX 5090).
   - NVDEC + NVENC: **3/3 codecs (`H.264/HEVC/AV1`) + `10/10` concurrent NVENC sessions**.
+
+- [Exp 5] Deploying perf/exp5-poller-retire-on-advance (C:\Temp\pkg_exp5, signed SHA-256 92E900C595BCAFA564CFB754F9BBBA093D389257CE8EF629E5A6972C1184DF6A): skip state_lock/gsp_lock retire_submissions spin storm when no fences advanced and d3d_q empty (1ms safety fallback).
+ - [Exp 6] Deploying perf/exp6-poller-yield (20.0.16.2510, signed SHA-256 24ACDAAFE4C99E3C71B1FAED4FB347405953728F7896ED41889D27D4B42B2260): adaptive KeDelayExecutionThread(0) quantum yield in hw_completion_poller after 16 idle spins.
+ - [Exp 7] Deploying perf/exp7-active-lanes-mask (20.0.16.2511, signed SHA-256 33D2533D790E1AE1F012CBB3B793029C3916AD59EDC655DD8A5B71F47905F3A5): active_lanes_mask bit-scan in service_deferred_submissions_ex.
