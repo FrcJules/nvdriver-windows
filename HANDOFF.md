@@ -4,6 +4,12 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 2026-12-21 05:09 UTC · 736 · construction and submission no longer retire a fence
+
+Work branch based on 6c0c022, fetched origin/main 0ec54c3. REA 1048–50, synthetic differential and regression evidence in parity.md 736a–d. Trial736 passed 6/6, largest stack 1000, SIMD 0. All 744 host workspace tests, 290 callbacks and 17 wire observer tests passed. Staged a separate review of the independent fix against origin/main to keep C08 development isolated. No package installation. Still signed 621.01 on 5090, boot 20261220-222849, HDMI and MTT cloned. The hardware queue provider is incomplete. Next establish the actual H+50/H+52 selectors, queue mode inputs and progress handling. Preserve pending 2509 separately.
+
+---
+
 ## 2026-12-21 04:58 UTC · 735b · repeat same queue attribution at 400×400
 
 735c 1080p completed with 32 correct results. All 16 DISCARD presentations matched node 0 type 0, 264 bytes, progress values 1 then 2 and matched submission and progress events. Repeat using the other size at unchanged 1080p desktop resolution. Same boot 20261220-222849, physical 5090 on signed 32.0.16.2101, exact 735c SYS, collector, task and probe digests below. Guest adc4aa2a8e8bcebe1e72ad5c621cc5bbec1f1848 plus the same 735 offline changes and docs. trial735 6/6, identical preflight checks, audio disabled. No package changes.

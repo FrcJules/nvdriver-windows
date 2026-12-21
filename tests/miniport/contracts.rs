@@ -222,6 +222,9 @@ fn hardware_submit_rejects_missing_inputs_before_publication() {
             adapter: from_mut(ctx),
             handle: ctx.wddm_state.create_hw_queue(0xc0000001, 0x20000).unwrap(),
             fence_mode: nv_win_core::scheduler::monitored_fence::Mode::Graphics3D,
+            owner: 0,
+            fence_cpu_va: AtomicU64::new(0),
+            fence_gpu_va: AtomicU64::new(0),
         };
         let mut private = [0u64; 0x590 / 8];
         for missing in 0..4 {
@@ -286,6 +289,199 @@ fn monitored_fence_missing_queue_leaves_all_outputs_alone() {
 }
 
 #[test]
+fn type_zero_signal_delegates_to_the_paging_manager_without_a_completion() {
+    with_adapter(|ctx| {
+        ctx.access.bind();
+        ctx.preemption_caps.update_architecture(0x1b0, 2);
+        let mut c = context(ctx);
+        c.node_ordinal = 2;
+        c.policy.class = 0;
+        let owner = from_mut(&mut c).cast();
+        let mut args: DxgkArgCreateHwQueue = unsafe { core::mem::zeroed() };
+        assert_eq!(unsafe { dxgk_ddi_create_hw_queue(owner, &mut args) }, 0);
+        let mut cpu = 0u64;
+        let mut page = PagingBytes([0xabab_abab; 1024]);
+        let mut data = [0xa5; paging::PRIVATE_SIZE];
+        assert!(!ctx
+            .wddm_state
+            .sync_timeline
+            .register_waiter(3, 0xcafe)
+            .unwrap());
+        let before = ctx.wddm_state.sync_timeline;
+        for (stop, size, status, n) in [
+            (1, 4096, 0xc01e0001u32, 0),
+            (0, 43, 0xc01e0001u32, 0),
+            (0, 4096, 0, 7),
+        ] {
+            ctx.paging_stops = paging::manager::Stops::new(stop);
+            let mut a: DxgkArgSignalMonitoredFence = unsafe { core::mem::zeroed() };
+            a.p_dma_buffer = page.0.as_mut_ptr().cast();
+            a.dma_size = size;
+            a.dma_buffer_gpu_va = 0x400000;
+            a.p_dma_buffer_private_data = data.as_mut_ptr().cast();
+            a.dma_buffer_private_data_size = paging::PRIVATE_SIZE as u32;
+            a.multipass_offset = 0x500;
+            a.monitored_fence_gpu_va = 0x1_0040_0000;
+            a.monitored_fence_value = 0x2_0000_0003;
+            a.monitored_fence_cpu_va = from_mut(&mut cpu).cast();
+            a.h_hw_queue = args.h_hw_queue;
+            crate::host::trace_begin();
+            let result = unsafe { dxgk_ddi_signal_monitored_fence(owner, &mut a) };
+            let events = crate::host::trace_end();
+            assert_eq!(result as u32, status);
+            let expected: &[u32] = if stop == 0 { &[1, 8, 2] } else { &[1, 2] };
+            assert_eq!(
+                events
+                    .iter()
+                    .map(|e| u32::from(e.0))
+                    .collect::<std::vec::Vec<_>>(),
+                expected
+            );
+            assert_eq!(events[0].1, events.last().unwrap().1);
+            if stop != 0 {
+                assert!(data.iter().all(|&b| b == 0xa5));
+            }
+            assert!(events.iter().all(|e| e.2 == 0));
+            assert_eq!(a.p_dma_buffer, page.0[n..].as_mut_ptr().cast());
+            assert_eq!((a.dma_size, a.multipass_offset), (size, 0x500));
+            assert_eq!(a.p_dma_buffer_private_data, data.as_mut_ptr().cast());
+            assert_eq!(a.dma_buffer_private_data_size, paging::PRIVATE_SIZE as u32);
+            assert!(page.0[n..].iter().all(|&v| v == 0xabab_abab));
+            assert_eq!(cpu, 0);
+            assert_eq!(ctx.wddm_state.sync_timeline, before);
+            assert!(ctx.wddm_state.take_pending_interrupt().is_none());
+        }
+        assert_eq!(
+            (ctx.paging_counts.calls, ctx.paging_counts.with_space),
+            (2, 2)
+        );
+        assert_eq!(
+            &page.0[..7],
+            &[0x20048090, 1, 0x00400000, 3, 2, 0x200180c0, 0x0800004c]
+        );
+        assert_eq!(unsafe { dxgk_ddi_destroy_hw_queue(args.h_hw_queue) }, 0);
+    });
+}
+
+#[test]
+fn aligned_signal_initializes_the_bounded_header_before_checking_space() {
+    with_adapter(|ctx| {
+        let mut c = context(ctx);
+        let owner = from_mut(&mut c).cast();
+        let mut args: DxgkArgCreateHwQueue = unsafe { core::mem::zeroed() };
+        assert_eq!(unsafe { dxgk_ddi_create_hw_queue(owner, &mut args) }, 0);
+        let mut page = PagingBytes([0xabab_abab; 1024]);
+        let mut cpu = 7u64;
+        ctx.preemption_caps.wide_signal = true;
+        for (kind, room, rc, used) in [(1, 43, 0xc01e0001u32, 0u32), (2, 44, 0, 36)] {
+            let mut data = [0xa5u8; 0x5a0];
+            let mut a: DxgkArgSignalMonitoredFence = unsafe { core::mem::zeroed() };
+            a.p_dma_buffer = page.0.as_mut_ptr().cast();
+            let start = a.p_dma_buffer;
+            a.kernel_submission_type = kind;
+            a.dma_size = room;
+            a.p_dma_buffer_private_data = data.as_mut_ptr().cast();
+            a.dma_buffer_private_data_size = data.len() as u32;
+            a.dma_buffer_gpu_va = 0x1_4000_0000;
+            a.monitored_fence_gpu_va = 0x50000;
+            a.monitored_fence_value = 8;
+            a.monitored_fence_cpu_va = from_mut(&mut cpu).cast();
+            a.h_hw_queue = args.h_hw_queue;
+            assert_eq!(
+                unsafe { dxgk_ddi_signal_monitored_fence(owner, &mut a) } as u32,
+                rc
+            );
+            assert_eq!(private_word(&data, 0), 5);
+            let mut expected = [0u8; 0x590];
+            expected[..4].copy_from_slice(&5u32.to_le_bytes());
+            expected[4..8].copy_from_slice(&used.to_le_bytes());
+            for (at, value) in [
+                (8, start as u64),
+                (0x38, a.dma_buffer_gpu_va),
+                (0x100, data.as_ptr() as u64 + 0x590),
+                (0x140, c.adapter as u64),
+                (0x148, c.device as u64),
+            ] {
+                expected[at..at + 8].copy_from_slice(&value.to_le_bytes());
+            }
+            assert_eq!(&data[..0x590], &expected);
+            assert_eq!(&data[0x590..], &[0xa5; 16]);
+            assert_eq!(a.p_dma_buffer as usize, start as usize + used as usize);
+            assert_eq!(a.dma_size, room - used);
+            assert_eq!(cpu, 7);
+            assert!(page.0[used as usize / 4..]
+                .iter()
+                .all(|&v| v == 0xabab_abab));
+            assert!(ctx.wddm_state.take_pending_interrupt().is_none());
+        }
+        assert_eq!(unsafe { dxgk_ddi_destroy_hw_queue(args.h_hw_queue) }, 0);
+    });
+}
+
+#[test]
+fn building_a_monitored_fence_does_not_complete_or_consume_waiters() {
+    with_adapter(|ctx| {
+        let mut c = context(ctx);
+        let mut args: DxgkArgCreateHwQueue = unsafe { core::mem::zeroed() };
+        let owner = from_mut(&mut c).cast();
+        assert_eq!(
+            unsafe { dxgk_ddi_create_hw_queue(owner, &mut args) },
+            NtStatus::SUCCESS.raw()
+        );
+        ctx.preemption_caps.wide_signal = true;
+        assert!(!ctx
+            .wddm_state
+            .sync_timeline
+            .register_waiter(2, 0xbeef)
+            .unwrap());
+        let initial = ctx.wddm_state.sync_timeline;
+        let mut cpu = 1u64;
+        // Synthetic 735c candidate. Preserve a 228-byte Blt prefix.
+        for kind in [2, 1] {
+            let mut page = PagingBytes([0xabab_abab; 1024]);
+            let mut data = [0; 0x590 / 4];
+            data[0] = 2u32;
+            data[1] = 228;
+            let mut a: DxgkArgSignalMonitoredFence = unsafe { core::mem::zeroed() };
+            a.kernel_submission_type = kind;
+            a.p_dma_buffer = page.0[57..].as_mut_ptr().cast();
+            a.dma_size = 4096 - 228;
+            a.p_dma_buffer_private_data = data.as_mut_ptr().cast();
+            a.dma_buffer_private_data_size = 0x590;
+            a.monitored_fence_gpu_va = 0x4087_632000;
+            a.monitored_fence_value = 2;
+            a.monitored_fence_cpu_va = from_mut(&mut cpu).cast();
+            a.h_hw_queue = args.h_hw_queue;
+            assert_eq!(
+                unsafe { dxgk_ddi_signal_monitored_fence(owner, &mut a) },
+                NtStatus::SUCCESS.raw()
+            );
+            assert_eq!(data[0], 2);
+            assert_eq!(data[1], 264);
+            assert!(data[2..].iter().all(|&v| v == 0));
+            assert_eq!(a.dma_size, 4096 - 264);
+            assert_eq!(a.p_dma_buffer, page.0[66..].as_mut_ptr().cast());
+            assert_eq!(
+                &page.0[57..66],
+                &[
+                    0x20040056, 2, 0, 0x87632000, 0x40, 0x2001005a, 0x0800403c, 0x2001005a,
+                    0x1000003f
+                ]
+            );
+            assert_eq!(page.0[56], 0xabab_abab);
+            assert_eq!(page.0[66], 0xabab_abab);
+            assert_eq!(cpu, 1);
+            assert_eq!(ctx.wddm_state.sync_timeline, initial);
+            assert!(ctx.wddm_state.take_pending_interrupt().is_none());
+        }
+        assert_eq!(
+            unsafe { dxgk_ddi_destroy_hw_queue(args.h_hw_queue) },
+            NtStatus::SUCCESS.raw()
+        );
+    })
+}
+
+#[test]
 fn monitored_fence_rejects_invalid_type_short_dma_and_never_writes_cpu_va() {
     with_adapter(|ctx| {
         let mut c = context(ctx);
@@ -296,6 +492,19 @@ fn monitored_fence_rejects_invalid_type_short_dma_and_never_writes_cpu_va() {
         );
         let h_queue = q_args.h_hw_queue;
         assert!(!h_queue.is_null());
+
+        // The cache accepts only this queue's live context identity.
+        let mut unrelated = context(ctx);
+        unrelated.handle = 0xc0000002;
+        let mut wrong: DxgkArgSignalMonitoredFence = unsafe { core::mem::zeroed() };
+        wrong.h_hw_queue = h_queue;
+        wrong.monitored_fence_gpu_va = 0x10000;
+        let queue = unsafe { &*h_queue.cast::<WddmHwQueueWrapper>() };
+        assert_eq!(
+            unsafe { dxgk_ddi_signal_monitored_fence(from_mut(&mut unrelated).cast(), &mut wrong) },
+            NtStatus::INVALID_PARAMETER.raw()
+        );
+        assert_eq!(queue.fence_gpu_va.load(Ordering::Relaxed), 0);
 
         // Unsupported submission type 3 must fail with INVALID_PARAMETER and not touch CPU VA.
         let mut cpu_val = 7u64;
@@ -314,6 +523,14 @@ fn monitored_fence_rejects_invalid_type_short_dma_and_never_writes_cpu_va() {
         );
         assert_eq!(cpu_val, 7);
         assert_eq!(buf, [0xcccc_cccc; 16]);
+        assert_eq!(
+            queue.fence_cpu_va.load(Ordering::Relaxed),
+            a.monitored_fence_cpu_va as u64
+        );
+        assert_eq!(
+            queue.fence_gpu_va.load(Ordering::Relaxed),
+            a.monitored_fence_gpu_va
+        );
 
         // Capacity < 44 B (floor(dma_size / 4) <= 10) must return STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER.
         for short_len in [31u32, 32, 40, 43] {

@@ -22,6 +22,30 @@ pub enum Mode {
     Paging = 4,
 }
 
+/// Fresh signal-private data at 14190ddbf. A continuation can point
+/// into a larger Present and must keep that command's header intact.
+pub const PRIVATE_BYTES: usize = 0x590;
+
+#[inline(never)]
+pub fn initialize_private(
+    data: &mut [u8; PRIVATE_BYTES],
+    cursor: usize,
+    dma_va: u64,
+    adapter: usize,
+    device: usize,
+) {
+    let next = data.as_ptr() as usize + PRIVATE_BYTES;
+    data.fill(0);
+    data[8..16].copy_from_slice(&cursor.to_le_bytes());
+    data[0x38..0x40].copy_from_slice(&dma_va.to_le_bytes());
+    data[..4].copy_from_slice(&5u32.to_le_bytes());
+    data[0x140..0x148].copy_from_slice(&adapter.to_le_bytes());
+    data[0x148..0x150].copy_from_slice(&device.to_le_bytes());
+    data[0x100..0x108].copy_from_slice(&next.to_le_bytes());
+    // +228 inherits the zero-initialized context field C+6c for the
+    // ordinary context. No nonzero producer has been verified yet.
+}
+
 /// Returns `true` iff `dma_size` satisfies `14190de6a..de84` (`floor(dma_size / 4) > 10`).
 #[inline]
 pub const fn has_sufficient_dma(dma_size: u32) -> bool {

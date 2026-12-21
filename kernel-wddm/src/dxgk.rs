@@ -23,7 +23,7 @@ use crate::admin::{
     clear_active_adapter_ctx, destroy_admin_device, ensure_admin_device_created,
     hook_major_functions, set_active_adapter_ctx,
 };
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 #[path = "boot_registry.rs"]
 pub mod boot_registry;
@@ -387,6 +387,10 @@ struct WddmHwQueueWrapper {
     adapter: *mut WddmAdapterContext,
     handle: u32,
     fence_mode: nv_win_core::scheduler::monitored_fence::Mode,
+    // Only compare this identity with the context supplied by dxgkrnl.
+    owner: usize,
+    fence_cpu_va: AtomicU64,
+    fence_gpu_va: AtomicU64,
 }
 
 /// Subset of WDDM `DXGK_START_INFO` handed to `DxgkDdiStartDevice`.
@@ -4688,6 +4692,9 @@ unsafe extern "system" fn dxgk_ddi_create_hw_queue(
         (*w).adapter = cw.adapter;
         (*w).handle = handle;
         (*w).fence_mode = nv_win_core::rmapi::monitored_fence_mode(cw.node_ordinal);
+        (*w).owner = h_context as usize;
+        (*w).fence_cpu_va = AtomicU64::new(0);
+        (*w).fence_gpu_va = AtomicU64::new(0);
         arg.h_hw_queue = raw;
     }
     NtStatus::SUCCESS.raw()
@@ -4752,6 +4759,38 @@ unsafe extern "system" fn dxgk_ddi_submit_command_to_hw_queue(
     }
 }
 
+// 14190dce9..dda1. Type 0 enters the paging manager directly, without
+// reacquiring the outer BuildPagingBuffer dispatch mutex.
+#[inline(never)]
+unsafe fn build_paging_signal(
+    ctx: *mut WddmAdapterContext,
+    owner: Pvoid,
+    arg: &mut DxgkArgSignalMonitoredFence,
+) -> NtStatusRaw {
+    let mut request = DxgkArgBuildPagingBuffer {
+        p_dma_buffer: arg.p_dma_buffer,
+        dma_size: arg.dma_size,
+        _pad0: 0,
+        p_dma_buffer_private_data: arg.p_dma_buffer_private_data,
+        dma_buffer_private_data_size: arg.dma_buffer_private_data_size,
+        operation: 16,
+        multipass_offset: arg.multipass_offset,
+        _pad1: 0,
+        payload: [0; 32],
+        h_system_context: owner,
+        dma_buffer_gpu_va: arg.dma_buffer_gpu_va,
+        dma_buffer_write_offset: 0,
+        _pad2: 0,
+    };
+    request.payload[0] = arg.monitored_fence_gpu_va;
+    request.payload[1] = arg.monitored_fence_value;
+    let status = unsafe { run_paging_manager(ctx, &mut request) };
+    arg.p_dma_buffer = request.p_dma_buffer;
+    arg.dma_size = request.dma_size;
+    arg.multipass_offset = request.multipass_offset;
+    status
+}
+
 unsafe extern "system" fn dxgk_ddi_signal_monitored_fence(
     h_context: Pvoid,
     args: *mut DxgkArgSignalMonitoredFence,
@@ -4768,7 +4807,11 @@ unsafe extern "system" fn dxgk_ddi_signal_monitored_fence(
     if cw.adapter.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
-    let ctx = unsafe { &mut *cw.adapter };
+    let qw = unsafe { &*(*args).h_hw_queue.cast::<WddmHwQueueWrapper>() };
+    // Only borrow the live DDI context if it is this queue's parent.
+    if qw.adapter != cw.adapter || qw.owner != h_context as usize {
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
     let arg = unsafe { &mut *args };
     static SIG_MF_LOG: AtomicU32 = AtomicU32::new(0);
     if SIG_MF_LOG.fetch_add(1, Ordering::Relaxed) < 16 {
@@ -4780,28 +4823,45 @@ unsafe extern "system" fn dxgk_ddi_signal_monitored_fence(
             arg.p_dma_buffer as u64,
         );
     }
-    // 621.01 14190ddad: only KernelSubmissionType 0, 1, 2 are valid.
+    // 14190dcac..dcdf. These are queue addresses, never CPU writes
+    // to the user's fence. Even an unsupported type updates the cache.
+    qw.fence_cpu_va
+        .store(arg.monitored_fence_cpu_va as u64, Ordering::Relaxed);
+    qw.fence_gpu_va
+        .store(arg.monitored_fence_gpu_va, Ordering::Relaxed);
     match arg.kernel_submission_type {
-        0 => {
-            let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
-            let _ = ctx
-                .wddm_state
-                .signal_monitored_fence(arg.monitored_fence_value);
-            NtStatus::SUCCESS.raw()
-        }
+        0 => unsafe { build_paging_signal(cw.adapter, h_context, arg) },
         1 | 2 => {
+            use nv_win_core::scheduler::monitored_fence as signal;
+            let private = arg.p_dma_buffer_private_data;
+            let cursor = arg.p_dma_buffer as usize;
+            if cursor != 0
+                && cursor & 0xfff == 0
+                && !private.is_null()
+                && arg.dma_buffer_private_data_size as usize >= signal::PRIVATE_BYTES
+            {
+                // SAFETY: The DDI gives us exclusive access to this many
+                // private bytes. The byte array requires no alignment.
+                let data = unsafe { &mut *private.cast::<[u8; signal::PRIVATE_BYTES]>() };
+                signal::initialize_private(
+                    data,
+                    cursor,
+                    arg.dma_buffer_gpu_va,
+                    cw.adapter as usize,
+                    cw.device,
+                );
+            }
             // 14190de6a..de84: require floor(dma_size / 4) > 10 (>= 44 bytes).
-            if !nv_win_core::scheduler::monitored_fence::has_sufficient_dma(arg.dma_size) {
+            if !signal::has_sufficient_dma(arg.dma_size) {
                 return 0xC01E_0001u32 as i32; // STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER
             }
-            if arg.p_dma_buffer.is_null() {
+            if cursor == 0 || cursor & 3 != 0 {
                 return NtStatus::INVALID_PARAMETER.raw();
             }
-            let qw = unsafe { &*arg.h_hw_queue.cast::<WddmHwQueueWrapper>() };
-            let mut words = [0u32; nv_win_core::scheduler::monitored_fence::MAX_DWORDS];
-            let count = nv_win_core::scheduler::monitored_fence::encode(
+            let mut words = [0u32; signal::MAX_DWORDS];
+            let count = signal::encode(
                 qw.fence_mode,
-                ctx.preemption_caps.wide_signal,
+                unsafe { (*cw.adapter).preemption_caps.wide_signal },
                 arg.monitored_fence_gpu_va,
                 arg.monitored_fence_value,
                 arg.p_dma_buffer as usize,
@@ -4814,21 +4874,15 @@ unsafe extern "system" fn dxgk_ddi_signal_monitored_fence(
                 }
             }
             let consumed = (count * 4) as u32;
+            if !private.is_null() && arg.dma_buffer_private_data_size >= 8 {
+                // A continuation preserves the preceding command's used
+                // count. Publish this update before returning the cursor.
+                let used = unsafe { private.cast::<u32>().add(1) };
+                unsafe { used.write_unaligned(used.read_unaligned().wrapping_add(consumed)) };
+            }
+            core::sync::atomic::fence(Ordering::Release);
             arg.p_dma_buffer = unsafe { ptr.add(count).cast() };
-            arg.dma_size = arg.dma_size.saturating_sub(consumed);
-            if !arg.p_dma_buffer_private_data.is_null() && arg.dma_buffer_private_data_size >= 8 {
-                let priv_ptr = arg.p_dma_buffer_private_data.cast::<u32>();
-                unsafe {
-                    let prev = core::ptr::read_volatile(priv_ptr.add(1));
-                    core::ptr::write_volatile(priv_ptr.add(1), prev.wrapping_add(consumed));
-                }
-            }
-            {
-                let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
-                let _ = ctx
-                    .wddm_state
-                    .signal_monitored_fence(arg.monitored_fence_value);
-            }
+            arg.dma_size -= consumed;
             NtStatus::SUCCESS.raw()
         }
         _ => NtStatus::INVALID_PARAMETER.raw(),
@@ -5364,7 +5418,6 @@ unsafe extern "system" fn dxgk_ddi_build_paging_buffer(
     args: Pvoid,
 ) -> NtStatusRaw {
     use crate::sync::DispatchMutex;
-    use paging::manager::{outer, Route};
     // 14187a710. Before manager dispatch the outer status is zero.
     if miniport_device_context.is_null() || args.is_null() {
         return NtStatus::SUCCESS.raw();
@@ -5382,6 +5435,21 @@ unsafe extern "system" fn dxgk_ddi_build_paging_buffer(
     else {
         return NtStatus::UNSUCCESSFUL.raw();
     };
+    unsafe { run_paging_manager(ctx, arg) }
+}
+
+// 14194ac50. Both DDI paths use the same manager mutex, stop state,
+// counters and rearm. acquire_resident refuses to wait above PASSIVE.
+#[inline(never)]
+unsafe fn run_paging_manager(
+    ctx: *mut WddmAdapterContext,
+    arg: &mut DxgkArgBuildPagingBuffer,
+) -> NtStatusRaw {
+    use crate::sync::DispatchMutex;
+    use paging::manager::{outer, Route};
+    if arg.h_system_context.is_null() || !unsafe { (*ctx).access.running() } {
+        return NtStatus::SUCCESS.raw();
+    }
     let Some(_manager) =
         (unsafe { DispatchMutex::acquire_resident(&raw const (*ctx).paging_mutex) })
     else {

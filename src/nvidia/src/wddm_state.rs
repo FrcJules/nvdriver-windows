@@ -2053,14 +2053,17 @@ impl WddmState {
         NvStatus::OBJECT_NOT_FOUND
     }
 
+    // Only tests inject observations into this model. Production completion
+    // is owned by the miniport's per-lane progress observer.
+    #[cfg(test)]
     fn enqueue_pending_fence(&mut self, ev: PendingFenceInterrupt) {
         if let Some(slot) = self.pending_fences.iter_mut().find(|f| !f.valid) {
             *slot = ev;
         }
     }
 
-    /// Submits a virtual command buffer or HwQueue command buffer, encoding a real GPFIFO
-    /// `GpEntry`, ringing the BAR0 channel doorbell, and queueing an interrupt fence completion.
+    /// Record a requested GP entry and optional doorbell. Neither step
+    /// establishes that the GPU has executed the command or signaled a fence.
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     pub fn submit_gpfifo_work(
@@ -2107,29 +2110,7 @@ impl WddmState {
             );
         }
 
-        self.enqueue_pending_fence(PendingFenceInterrupt {
-            valid: true,
-            node_ordinal,
-            fence_id,
-            monitored_value,
-            is_hw_queue,
-        });
         Ok(entry.0)
-    }
-
-    /// Signals a monitored fence value (`DxgkDdiSignalMonitoredFence`), advancing `SyncTimeline`.
-    #[inline(never)]
-    pub fn signal_monitored_fence(&mut self, value: u64) -> usize {
-        let mut signaled = [0u64; 16];
-        let count = self.sync_timeline.advance(value, &mut signaled);
-        self.enqueue_pending_fence(PendingFenceInterrupt {
-            valid: true,
-            node_ordinal: 0,
-            fence_id: value as u32,
-            monitored_value: value,
-            is_hw_queue: true,
-        });
-        count
     }
 
     /// Pops the next pending fence interrupt for `DxgkDdiInterruptRoutine` -> `DxgkCbNotifyInterrupt`.
@@ -3385,6 +3366,8 @@ mod tests {
         // 4. Context + HwQueue + SubmitCommandVirtual & SubmitCommandToHwQueue doorbell kick
         let ctx = st.create_context(dev, 1, 1).unwrap();
         let hwq = st.create_hw_queue(ctx, gpu_va).unwrap();
+        assert!(!st.sync_timeline.register_waiter(100, 0xBEEF).unwrap());
+        let waiting = st.sync_timeline;
         let gp_virt = st
             .submit_gpfifo_work(
                 ArchFamily::Blackwell2,
@@ -3401,7 +3384,8 @@ mod tests {
         assert_ne!(gp_virt, 0);
         assert_eq!(bar0.doorbell, (1 << 16) | (ctx & 0x0fff));
 
-        assert!(!st.sync_timeline.register_waiter(100, 0xBEEF).unwrap());
+        assert_eq!(st.sync_timeline, waiting);
+        assert_eq!(st.take_pending_interrupt(), None);
         let gp_hwq = st
             .submit_gpfifo_work(
                 ArchFamily::Blackwell2,
@@ -3416,7 +3400,29 @@ mod tests {
             )
             .unwrap();
         assert_ne!(gp_hwq, 0);
-        assert_eq!(st.signal_monitored_fence(100), 1);
+        assert_eq!(st.sync_timeline, waiting);
+        assert_eq!(st.take_pending_interrupt(), None);
+        assert_eq!(st.last_completed_fence, 0);
+
+        // Model two independently observed retirements in this fixture.
+        // Neither notification may be produced by submission.
+        st.enqueue_pending_fence(PendingFenceInterrupt {
+            valid: true,
+            node_ordinal: 1,
+            fence_id: 77,
+            monitored_value: 0,
+            is_hw_queue: false,
+        });
+        st.enqueue_pending_fence(PendingFenceInterrupt {
+            valid: true,
+            node_ordinal: 2,
+            fence_id: 0,
+            monitored_value: 100,
+            is_hw_queue: true,
+        });
+        let mut tokens = [0u64; 16];
+        assert_eq!(st.sync_timeline.advance(100, &mut tokens), 1);
+        assert_eq!(tokens[0], 0xBEEF);
 
         // 5. ISR/DPC fence delivery
         let ev1 = st.take_pending_interrupt().unwrap();
@@ -3424,6 +3430,8 @@ mod tests {
         let ev2 = st.take_pending_interrupt().unwrap();
         assert!(ev2.is_hw_queue);
         assert_eq!(ev2.monitored_value, 100);
+        assert_eq!(ev2.node_ordinal, 2);
+        assert_eq!(st.take_pending_interrupt(), None);
         st.record_dpc_completed();
         assert_eq!(st.dpcs_completed, 1);
 
