@@ -293,6 +293,70 @@ impl GrGlobalCtx {
     }
 }
 
+/// Atomic 32-bit fence slot with an explicit validity bit (bit 32).
+/// Neither `0` nor any other 32-bit fence ID is reserved for the idle or
+/// unobserved state. When `FENCE_VALID == 0`, the low 32 bits may hold a
+/// seeded baseline (`first_fence - 1`) for wrap-safe modular deltas before
+/// the first GPU observation arrives.
+pub const FENCE_VALID: u64 = 1 << 32;
+
+#[repr(transparent)]
+pub struct FenceSlot(AtomicU64);
+
+impl FenceSlot {
+    #[inline]
+    pub fn clear(&self) {
+        self.0.store(0, Ordering::Release);
+    }
+
+    #[inline]
+    pub fn store(&self, fence: u32, order: Ordering) {
+        self.0.store(FENCE_VALID | u64::from(fence), order);
+    }
+
+    #[inline]
+    pub fn seed_unobserved(&self, baseline: u32) {
+        self.0.store(u64::from(baseline), Ordering::Release);
+    }
+
+    #[inline]
+    pub fn load(&self, order: Ordering) -> Option<u32> {
+        let raw = self.0.load(order);
+        (raw & FENCE_VALID != 0).then_some(raw as u32)
+    }
+
+    #[inline]
+    pub fn load_raw(&self, order: Ordering) -> u64 {
+        self.0.load(order)
+    }
+
+    #[inline]
+    pub fn store_raw(&self, raw: u64, order: Ordering) {
+        self.0.store(raw, order);
+    }
+
+    #[inline]
+    pub fn compare_exchange_raw(
+        &self,
+        current: u64,
+        new: u64,
+        success: Ordering,
+        failure: Ordering,
+    ) -> Result<u64, u64> {
+        self.0.compare_exchange(current, new, success, failure)
+    }
+
+    #[inline]
+    pub fn clear_if(&self, fence: u32) {
+        let _ = self.0.compare_exchange(
+            FENCE_VALID | u64::from(fence),
+            0,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+    }
+}
+
 /// Sibling hardware channel (`subctx 1..7`) inside a `GR0` TSG for concurrent multi-PB execution.
 pub struct SiblingChannel {
     pub ready: bool,
@@ -308,7 +372,7 @@ pub struct SiblingChannel {
     pub gpfifo_va: u64,
     pub fence_pb_va: u64,
     pub sem_va: u64,
-    pub submitted_fence: AtomicU32,
+    pub submitted_fence: FenceSlot,
     pub sem_cpu_va: AtomicU64,
     pub instance_dma: Option<DmaAllocation>,
     pub userd_dma: Option<DmaAllocation>,
@@ -316,6 +380,22 @@ pub struct SiblingChannel {
     pub gpfifo_dma: Option<DmaAllocation>,
     pub fence_pb_dma: Option<DmaAllocation>,
     pub sem_dma: Option<DmaAllocation>,
+}
+
+impl SiblingChannel {
+    /// Arm a sibling target fence before ringing its doorbell. When the
+    /// sibling has no pending target, seed its semaphore to `fence_id - 1`
+    /// so a stale zero can never falsely satisfy a wrapped or high-half fence.
+    pub fn arm_fence(&self, fence_id: u32) {
+        if self.submitted_fence.load(Ordering::Acquire).is_none() {
+            let va = self.sem_cpu_va.load(Ordering::Acquire);
+            if va != 0 {
+                unsafe { ptr::write_volatile(va as *mut u64, u64::from(fence_id.wrapping_sub(1))) };
+                fence(Ordering::SeqCst);
+            }
+        }
+        self.submitted_fence.store(fence_id, Ordering::Release);
+    }
 }
 
 /// Per-WDDM-context live GSP-RM Blackwell hardware channel.
@@ -355,8 +435,8 @@ pub struct HwChannel {
     pub stall_gp_count: AtomicU32,
     pub stall_gp0: AtomicU64,
     pub stall_gp1: AtomicU64,
-    pub submitted_fence: AtomicU32,
-    pub notified_fence: AtomicU32,
+    pub submitted_fence: FenceSlot,
+    pub notified_fence: FenceSlot,
     pub pending_sib_mask: AtomicU32,
     pub engine_ordinal: AtomicU32,
     pub sem_cpu_va: AtomicU64,
@@ -532,6 +612,27 @@ fn sleep_100us() {
 }
 
 impl HwChannel {
+    /// Seed the channel semaphore and unobserved baseline when transitioning
+    /// from idle (first submission or after a >= 2^31 fence jump) so a stale
+    /// zero in `sem_dma` can never falsely satisfy a wrapped or high-half fence.
+    pub fn prepare_fence(&self, fence_id: u32) {
+        let sub = self.submitted_fence.load(Ordering::Acquire);
+        let not = self.notified_fence.load(Ordering::Acquire);
+        let needs_seed = match (sub, not) {
+            (None, None) => true,
+            (Some(s), Some(n)) if s == n => fence_id.wrapping_sub(n) >= 0x8000_0000,
+            _ => false,
+        };
+        if needs_seed {
+            let baseline = fence_id.wrapping_sub(1);
+            let va = self.sem_cpu_va.load(Ordering::Acquire);
+            if va != 0 {
+                unsafe { ptr::write_volatile(va as *mut u64, u64::from(baseline)) };
+                fence(Ordering::SeqCst);
+            }
+            self.notified_fence.seed_unobserved(baseline);
+        }
+    }
     fn producer(&self, indexed: bool) -> Source {
         Source {
             has_clients: self.rm_client != 0,
@@ -1269,7 +1370,7 @@ impl HwExecManager {
             sib.gpfifo_va = gp_va;
             sib.fence_pb_va = fpb_va;
             sib.sem_va = sem_va;
-            sib.submitted_fence.store(0, Ordering::Release);
+            sib.submitted_fence.clear();
             sib.sem_cpu_va.store(0, Ordering::Release);
             sib.instance_dma = Some(inst);
             sib.userd_dma = Some(userd);
@@ -2182,12 +2283,8 @@ impl HwExecManager {
                 let p = sem.as_mut_ptr();
                 unsafe { ptr::write_volatile(p.cast::<u64>(), 0) };
                 fence(Ordering::SeqCst);
-                self.channels[ch_idx]
-                    .submitted_fence
-                    .store(0, Ordering::Release);
-                self.channels[ch_idx]
-                    .notified_fence
-                    .store(0, Ordering::Release);
+                self.channels[ch_idx].submitted_fence.clear();
+                self.channels[ch_idx].notified_fence.clear();
                 self.channels[ch_idx]
                     .pending_sib_mask
                     .store(0, Ordering::Release);
@@ -2430,6 +2527,7 @@ impl HwExecManager {
         );
 
         // 1. Enqueue all slot-0 (primary) entries + WFI semaphore release and ring primary doorbell.
+        self.channels[ch_idx].prepare_fence(fence_id);
         {
             let ch = &mut self.channels[ch_idx];
             let (Some(ref mut gpfifo), Some(ref mut fence_pb), Some(ref mut userd)) = (
@@ -2510,9 +2608,7 @@ impl HwExecManager {
                         }
                     }
                     if bcnt > 0 {
-                        self.channels[ch_idx].siblings[s]
-                            .submitted_fence
-                            .store(fence_id, Ordering::Release);
+                        self.channels[ch_idx].siblings[s].arm_fence(fence_id);
                         unsafe {
                             self.ring_sibling_slice(
                                 bar0,
@@ -2544,8 +2640,7 @@ impl HwExecManager {
             }
             let mut s = 0usize;
             while s < ch.siblings.len() {
-                let target_s = ch.siblings[s].submitted_fence.load(Ordering::Acquire);
-                if target_s != 0 {
+                if let Some(target_s) = ch.siblings[s].submitted_fence.load(Ordering::Acquire) {
                     let sv = ch.siblings[s].sem_cpu_va.load(Ordering::Acquire);
                     if sv == 0 {
                         return false;
@@ -2566,6 +2661,17 @@ impl HwExecManager {
             done = all_done();
         }
         if done {
+            for sib in &ch.siblings {
+                if let Some(target_s) = sib.submitted_fence.load(Ordering::Acquire) {
+                    let sv = sib.sem_cpu_va.load(Ordering::Acquire);
+                    if sv != 0 {
+                        let cs = unsafe { ptr::read_volatile(sv as *const u64) } as u32;
+                        if cs.wrapping_sub(target_s) < 0x8000_0000 {
+                            sib.submitted_fence.clear_if(target_s);
+                        }
+                    }
+                }
+            }
             ch.submitted_fence.store(fence_id, Ordering::Release);
             ch.notified_fence.store(fence_id, Ordering::Release);
             ch.stall_fence.store(0, Ordering::Release);
@@ -2617,8 +2723,8 @@ impl HwExecManager {
                 self.channels[i].primary = primary::Queue::Empty;
                 // Disarm poller thread cleanly before freeing sem_dma / GSP channel state.
                 self.channels[i].sem_cpu_va.store(0, Ordering::Release);
-                self.channels[i].submitted_fence.store(0, Ordering::Release);
-                self.channels[i].notified_fence.store(0, Ordering::Release);
+                self.channels[i].submitted_fence.clear();
+                self.channels[i].notified_fence.clear();
                 self.channels[i].stall_fence.store(0, Ordering::Release);
                 self.channels[i].hung_logged.store(0, Ordering::Release);
                 self.channels[i]
@@ -2626,7 +2732,7 @@ impl HwExecManager {
                     .store(0, Ordering::Release);
                 for sib in &mut self.channels[i].siblings {
                     sib.sem_cpu_va.store(0, Ordering::Release);
-                    sib.submitted_fence.store(0, Ordering::Release);
+                    sib.submitted_fence.clear();
                 }
                 // 140E007D5 withdraws the owner under synchronization.
                 // The poller cannot outlive the guard. A failed RM release
@@ -3055,9 +3161,7 @@ impl HwExecManager {
             return None;
         }
         if let Some(gate) = sync {
-            self.channels[ch_idx].siblings[GP_PRODUCER]
-                .submitted_fence
-                .store(fence_id, Ordering::Release);
+            self.channels[ch_idx].siblings[GP_PRODUCER].arm_fence(fence_id);
             unsafe { self.publish_group_sync(bar0, ch_idx, gate, fence_id, false) };
         }
         let mut any_sib_rang = sync.is_some();
@@ -3068,9 +3172,7 @@ impl HwExecManager {
             let sc = sub_counts[s];
             if sc > 0 {
                 any_sib_rang = true;
-                self.channels[ch_idx].siblings[sib_idx]
-                    .submitted_fence
-                    .store(fence_id, Ordering::Release);
+                self.channels[ch_idx].siblings[sib_idx].arm_fence(fence_id);
                 unsafe {
                     self.ring_sibling_slice(bar0, ch_idx, sib_idx, &[], fence_id, acquire, sc)
                 };
@@ -3082,7 +3184,12 @@ impl HwExecManager {
             }
         }
 
-        let prev_notified = self.channels[ch_idx].notified_fence.load(Ordering::Acquire);
+        if (gp_va != 0 && has_main) || !setup.is_empty() || any_sib_rang {
+            self.channels[ch_idx].prepare_fence(fence_id);
+        }
+        let prev_notified = self.channels[ch_idx]
+            .notified_fence
+            .load_raw(Ordering::Acquire);
         // In the owner, descriptor zero resolves to the base channel
         // (0x14198345e). Its range precedes the main range. Never fold
         // the producer into either one, regardless of list size.
@@ -3184,7 +3291,7 @@ impl HwExecManager {
         if any_sib_rang && prim_done {
             self.channels[ch_idx]
                 .notified_fence
-                .store(prev_notified, Ordering::Release);
+                .store_raw(prev_notified, Ordering::Release);
         }
         Some(prim_done && !any_sib_rang)
     }

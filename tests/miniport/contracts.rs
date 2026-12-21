@@ -3103,7 +3103,7 @@ fn reset_preserves_device_observations(engine: bool) {
                 observed,
                 ctx.lanes[16].completed.load(Ordering::Acquire)
             ),
-            (48, 48, 48)
+            (48, Some(48), 48)
         );
         assert!(trace.packets.is_empty());
     });
@@ -6786,4 +6786,150 @@ fn present_software_checks_only_the_selected_allocation_masks() {
         assert_eq!(unsafe { dxgk_ddi_destroy_device(d) }, 0);
         assert_eq!(crate::host::pool_balance(), 0);
     });
+}
+
+#[test]
+fn wrapped_zero_sibling_fence_blocks_reset_and_completion_scan() {
+    with_adapter(|ctx| {
+        ctx.adapter.lifecycle = nv_win_core::gpu::AdapterLifecycle::Started;
+        ctx.access.bind();
+        ctx.hw_exec = unsafe { HwExecManager::alloc_uninit() };
+        assert!(!ctx.hw_exec.is_null());
+        let mut primary_sem = 0u64;
+        let mut sibling_sem = u64::from(u32::MAX);
+        let ch = unsafe { &mut (*ctx.hw_exec).channels[0] };
+        ch.in_use = true;
+        ch.ready = true;
+        ch.sem_cpu_va
+            .store(from_mut(&mut primary_sem) as u64, Ordering::Release);
+        ch.submitted_fence.store(0, Ordering::Release);
+        ch.notified_fence.store(u32::MAX, Ordering::Release);
+        let sibling = &mut ch.siblings[1];
+        sibling.ready = true;
+        sibling
+            .sem_cpu_va
+            .store(from_mut(&mut sibling_sem) as u64, Ordering::Release);
+        sibling.submitted_fence.store(0, Ordering::Release);
+        // Primary finished wrapped fence 0, but sibling is still at u32::MAX.
+        assert!(unsafe { scan_channel_fences(from_mut(ctx)) });
+        assert_eq!(ch.notified_fence.load(Ordering::Acquire), Some(u32::MAX));
+        // Even if primary were caught up, pending wrapped fence 0 on sibling blocks reset.
+        ch.notified_fence.store(0, Ordering::Release);
+        assert_eq!(
+            unsafe { dxgk_ddi_reset_from_timeout(from_mut(ctx).cast()) },
+            NtStatus::UNSUCCESSFUL.raw()
+        );
+        // Once sibling catches up to 0, reset can proceed and scan clears the sibling.
+        ch.notified_fence.store(u32::MAX, Ordering::Release);
+        unsafe { core::ptr::write_volatile(&mut sibling_sem, 0) };
+        assert!(unsafe { scan_channel_fences(from_mut(ctx)) });
+        assert_eq!(ch.notified_fence.load(Ordering::Acquire), Some(0));
+        assert_eq!(ch.siblings[1].submitted_fence.load(Ordering::Acquire), None);
+        assert_eq!(
+            unsafe { dxgk_ddi_reset_from_timeout(from_mut(ctx).cast()) },
+            0
+        );
+        unsafe { ExFreePoolWithTag(ctx.hw_exec.cast(), NVWIN_POOL_TAG) };
+        ctx.hw_exec = null_mut();
+    });
+}
+
+#[test]
+fn fresh_channel_first_fence_zero_and_sibling_arm_seed_baseline() {
+    with_adapter(|ctx| {
+        ctx.adapter.lifecycle = nv_win_core::gpu::AdapterLifecycle::Started;
+        ctx.access.bind();
+        let mut trace = InterruptTrace::default();
+        set_trace(ctx, &mut trace);
+        ctx.hw_exec = unsafe { HwExecManager::alloc_uninit() };
+        assert!(!ctx.hw_exec.is_null());
+        let mut primary_sem = 0u64;
+        let mut sibling_sem = 0u64;
+        let hw = unsafe { &mut *ctx.hw_exec };
+        let ch = &mut hw.channels[0];
+        ch.node_ordinal = 0;
+        ch.chan_handle = 1;
+        ch.context_handle = 7;
+        ch.in_use = true;
+        ch.ready = true;
+        ch.sem_cpu_va
+            .store(from_mut(&mut primary_sem) as u64, Ordering::Release);
+        ch.siblings[1].ready = true;
+        ch.siblings[1]
+            .sem_cpu_va
+            .store(from_mut(&mut sibling_sem) as u64, Ordering::Release);
+        // Prepare first submission with wrapped fence 0 on both primary and sibling.
+        ch.prepare_fence(0);
+        ch.siblings[1].arm_fence(0);
+        assert_eq!(primary_sem as u32, u32::MAX);
+        assert_eq!(sibling_sem as u32, u32::MAX);
+        assert_eq!(ch.notified_fence.load(Ordering::Acquire), None);
+        ch.submitted_fence.store(0, Ordering::Release);
+        let ticket = accept_submission(&ctx.lanes[0], &mut ctx.tracking[0], 1, 0, 7, true);
+        assert!(ctx.tracking[0].begin_issue(ticket, 1, 10));
+        assert!(ctx.tracking[0].end_issue(ticket, false));
+        // Before GPU writes 0, scan does not advance and reset is blocked.
+        assert!(unsafe { scan_channel_fences(from_mut(ctx)) });
+        assert_eq!(ch.notified_fence.load(Ordering::Acquire), None);
+        run_completion(ctx, 0);
+        assert_eq!(ctx.tracking[0].outstanding(), 1);
+        assert_eq!(
+            unsafe { dxgk_ddi_reset_from_timeout(from_mut(ctx).cast()) },
+            NtStatus::UNSUCCESSFUL.raw()
+        );
+        // Primary completes 0 while sibling is still at u32::MAX: still held.
+        unsafe { core::ptr::write_volatile(&mut primary_sem, 0) };
+        assert!(unsafe { scan_channel_fences(from_mut(ctx)) });
+        assert_eq!(ch.notified_fence.load(Ordering::Acquire), None);
+        // Sibling completes 0: scan advances notified_fence to Some(0) and retires fence 0.
+        unsafe { core::ptr::write_volatile(&mut sibling_sem, 0) };
+        assert!(unsafe { scan_channel_fences(from_mut(ctx)) });
+        assert_eq!(ch.notified_fence.load(Ordering::Acquire), Some(0));
+        assert_eq!(ch.siblings[1].submitted_fence.load(Ordering::Acquire), None);
+        run_completion(ctx, 0);
+        assert_eq!(ctx.tracking[0].outstanding(), 0);
+        assert_eq!(trace.packets, [[1, 0, 0, 0, 0, 0]]);
+        assert_eq!(
+            unsafe { dxgk_ddi_reset_from_timeout(from_mut(ctx).cast()) },
+            0
+        );
+        unsafe { ExFreePoolWithTag(ctx.hw_exec.cast(), NVWIN_POOL_TAG) };
+        ctx.hw_exec = null_mut();
+    });
+}
+
+#[test]
+fn fresh_channel_does_not_falsely_retire_zero_or_high_half_fence() {
+    for fence in [0u32, u32::MAX, 0x8000_0001] {
+        with_adapter(|ctx| {
+            ctx.adapter.lifecycle = nv_win_core::gpu::AdapterLifecycle::Started;
+            ctx.access.bind();
+            let mut trace = InterruptTrace::default();
+            set_trace(ctx, &mut trace);
+            ctx.hw_exec = unsafe { HwExecManager::alloc_uninit() };
+            assert!(!ctx.hw_exec.is_null());
+            let mut semaphore = 0u64;
+            let hw = unsafe { &mut *ctx.hw_exec };
+            let ch = &mut hw.channels[0];
+            ch.node_ordinal = 0;
+            ch.chan_handle = 1;
+            ch.context_handle = 7;
+            ch.in_use = true;
+            ch.ready = true;
+            ch.sem_cpu_va
+                .store(from_mut(&mut semaphore) as u64, Ordering::Release);
+            let ticket = accept_submission(&ctx.lanes[0], &mut ctx.tracking[0], 1, fence, 7, true);
+            assert!(ctx.tracking[0].begin_issue(ticket, 1, 10));
+            assert!(ctx.tracking[0].end_issue(ticket, false));
+            run_completion(ctx, 0);
+            let outstanding = ctx.tracking[0].outstanding();
+            unsafe { ExFreePoolWithTag(ctx.hw_exec.cast(), NVWIN_POOL_TAG) };
+            ctx.hw_exec = null_mut();
+            assert_eq!(
+                outstanding, 1,
+                "fresh channel falsely retired fence {fence:#x}"
+            );
+            assert!(trace.packets.is_empty());
+        });
+    }
 }

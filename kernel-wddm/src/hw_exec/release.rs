@@ -162,7 +162,7 @@ impl HwChannel {
         for sib in &mut self.siblings {
             sib.ready = false;
             sib.work_submit_token = 0;
-            sib.submitted_fence.store(0, Ordering::Release);
+            sib.submitted_fence.clear();
             sib.sem_cpu_va.store(0, Ordering::Release);
             sib.chan_handle = 0;
             sib.compute_handle = 0;

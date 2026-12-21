@@ -4,6 +4,12 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 2026-12-21 07:12 UTC · 739 · Remove zero-fence sentinel and seed channel/sibling baselines on wrap
+
+Work branch based on c84beb2. REA 1059–1060 (`progress1059.out`, `progress1060.out`) and red regressions in `mission/resume739/red.log`. Replaced `HwChannel` and `SiblingChannel` `AtomicU32` fence fields with `FenceSlot` (`FENCE_VALID` bit + unobserved baseline), added `prepare_fence`/`arm_fence` idle-transition semaphore seeding, and cleared caught-up sibling targets via `clear_if`. Windows `validate_all.ps1` passed 6/6 (`297` miniport tests, all 3 new tests confirmed by name, `largest_stack: 1000`, `simd_instructions: 0`). Host workspace tests, clippy, and seven replay groups passed. No driver install, reset or reboot. Signed 621.01 still owns the RTX 5090 and HDMI/MTT clone, System record 54854. Next: check PR #111 Greptile review and trace stock creation/reset writers of `+0x26dc/+0x1b3c/+0x137c` and `+0x80` sampling-validity predicate.
+
+---
+
 ## 2026-12-21 05:40 UTC · 738 · Reject unbound hardware queue submissions
 
 Work branch based on 7e11ecb. REA 1056–58, direct and writer replays in parity.md 738a–c. Trial738 passed 6/6, 294 callbacks, 1000-byte maximum stack, zero SIMD. The queue-specific production backend remains absent. Keep hardware scheduling disabled. No driver install, reset or reboot. Signed 621.01 still owns the RTX 5090 and the HDMI clone, System record 54854. Next audit ordinary and paging progress through wrap and recovery for the recorded 2472 timeouts. No attribution based on packet length.

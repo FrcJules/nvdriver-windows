@@ -3017,10 +3017,9 @@ fn pending_channel_dma(hw: Option<&HwExecManager>, pair: Option<(u32, u32)>) -> 
             return true;
         }
         ch.siblings.iter().any(|s| {
-            let target = s.submitted_fence.load(Ordering::Acquire);
-            if target == 0 {
+            let Some(target) = s.submitted_fence.load(Ordering::Acquire) else {
                 return false;
-            }
+            };
             let va = s.sem_cpu_va.load(Ordering::Acquire);
             // SAFETY: hardware publishes the CPU mapping before
             // submitted_fence. Teardown requires the same lifetime guard.
@@ -4330,8 +4329,11 @@ unsafe fn scan_channel_fences(ptr: *mut WddmAdapterContext) -> bool {
             if sem_va == 0 {
                 continue;
             }
-            let sub = ch.submitted_fence.load(Ordering::Acquire);
-            let not = ch.notified_fence.load(Ordering::Acquire);
+            let Some(sub) = ch.submitted_fence.load(Ordering::Acquire) else {
+                continue;
+            };
+            let not_raw = ch.notified_fence.load_raw(Ordering::Acquire);
+            let not = not_raw as u32;
             if sub != not && sub.wrapping_sub(not) < 0x8000_0000 {
                 any_pending = true;
                 let cur = unsafe { core::ptr::read_volatile(sem_va as *const u64) } as u32;
@@ -4346,8 +4348,7 @@ unsafe fn scan_channel_fences(ptr: *mut WddmAdapterContext) -> bool {
                 // starves VidSch under continuous D3D12 pipelining and causes false TDRs!).
                 let mut s = 0usize;
                 while s < ch.siblings.len() {
-                    let target_s = ch.siblings[s].submitted_fence.load(Ordering::Acquire);
-                    if target_s != 0 {
+                    if let Some(target_s) = ch.siblings[s].submitted_fence.load(Ordering::Acquire) {
                         let sv = ch.siblings[s].sem_cpu_va.load(Ordering::Acquire);
                         if sv == 0 {
                             // No observation is available for this live
@@ -4361,6 +4362,8 @@ unsafe fn scan_channel_fences(ptr: *mut WddmAdapterContext) -> bool {
                                 if done.wrapping_sub(cs) < 0x8000_0000 {
                                     done = cs;
                                 }
+                            } else {
+                                ch.siblings[s].submitted_fence.clear_if(target_s);
                             }
                         }
                     }
@@ -4369,7 +4372,12 @@ unsafe fn scan_channel_fences(ptr: *mut WddmAdapterContext) -> bool {
                 if done != not && done.wrapping_sub(not) < 0x8000_0000 {
                     if ch
                         .notified_fence
-                        .compare_exchange(not, done, Ordering::AcqRel, Ordering::Acquire)
+                        .compare_exchange_raw(
+                            not_raw,
+                            crate::hw_exec::FENCE_VALID | u64::from(done),
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        )
                         .is_ok()
                     {
                         ch.pending_since_us.store(now_us, Ordering::Release);
@@ -4406,14 +4414,20 @@ unsafe fn scan_channel_fences(ptr: *mut WddmAdapterContext) -> bool {
                             ch.pb0_ring_base
                                 | (u64::from(ch.stall_gp_count.load(Ordering::Acquire)) << 48),
                         );
-                        let s0_sub = ch.siblings[0].submitted_fence.load(Ordering::Acquire);
+                        let s0_sub = ch.siblings[0]
+                            .submitted_fence
+                            .load(Ordering::Acquire)
+                            .unwrap_or(0);
                         let s0_va = ch.siblings[0].sem_cpu_va.load(Ordering::Acquire);
                         let s0_cur = if s0_va != 0 {
                             (unsafe { core::ptr::read_volatile(s0_va as *const u64) }) as u32
                         } else {
                             0
                         };
-                        let s1_sub = ch.siblings[1].submitted_fence.load(Ordering::Acquire);
+                        let s1_sub = ch.siblings[1]
+                            .submitted_fence
+                            .load(Ordering::Acquire)
+                            .unwrap_or(0);
                         let s1_va = ch.siblings[1].sem_cpu_va.load(Ordering::Acquire);
                         let s1_cur = if s1_va != 0 {
                             (unsafe { core::ptr::read_volatile(s1_va as *const u64) }) as u32
@@ -4456,8 +4470,8 @@ unsafe fn scan_channel_fences(ptr: *mut WddmAdapterContext) -> bool {
                                     klog::record(
                                         b"HwCh",
                                         (oci as u64) | (u64::from(och.node_ordinal) << 16),
-                                        u64::from(osub),
-                                        u64::from(onot),
+                                        u64::from(osub.unwrap_or(0)),
+                                        u64::from(onot.unwrap_or(0)),
                                         u64::from(och.context_handle),
                                     );
                                 }
@@ -6525,11 +6539,10 @@ fn retire_submissions(
             && ch.chan_handle == r.channel
             && ch.engine_ordinal.load(Ordering::Acquire) == engine
             && ch.sem_cpu_va.load(Ordering::Acquire) != 0
-            && (ch
+            && ch
                 .notified_fence
                 .load(Ordering::Acquire)
-                .wrapping_sub(r.fence) as i32)
-                >= 0
+                .is_some_and(|done| (done.wrapping_sub(r.fence) as i32) >= 0)
     });
     let iface = target.interface;
     let lane = target.lane;
