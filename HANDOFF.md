@@ -4,6 +4,18 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 2026-12-21 04:58 UTC · 735b · repeat same queue attribution at 400×400
+
+735c 1080p completed with 32 correct results. All 16 DISCARD presentations matched node 0 type 0, 264 bytes, progress values 1 then 2 and matched submission and progress events. Repeat using the other size at unchanged 1080p desktop resolution. Same boot 20261220-222849, physical 5090 on signed 32.0.16.2101, exact 735c SYS, collector, task and probe digests below. Guest adc4aa2a8e8bcebe1e72ad5c621cc5bbec1f1848 plus the same 735 offline changes and docs. trial735 6/6, identical preflight checks, audio disabled. No package changes.
+
+---
+
+## 2026-12-21 04:57 UTC · 735c · stock 1080p Present and hardware queue correlation
+
+Boot 20261220-222849. The 5090 and AndroidTV remain assigned to win10. Same 621.01 SYS 3F8D33495CABEB2FA11EBDCF0B12705E9CCFB4E53005324BCD86E9DEA8BA2AB4. Guest work/733-present adc4aa2a8e8bcebe1e72ad5c621cc5bbec1f1848 plus 735 offline record/writer and documentation edits. Gate734 and trial735 6/6. No custom deployment. Same 1080p probe with QPC and both readback modes, audio disabled, health and timeout stops. Observer links live device/context/queue and packet/fence keys before discarding addresses. Lab mission/resume735 SHA-256 collector 771be4e07abb6de80a9b30478fbde99a42e5463fc8f23ca1a47ab2e2ecbc4004, task 6fff1b55d2cb713db122b68cbfbbb050d1ef66f1bb8cc62e449dfd583848f74d, same probe as 734c. A conditional type 2 fence after 228 bytes of 2D work produces 264 bytes offline. Test its observable consequences. No inference of content or hardware execution from size.
+
+---
+
 ## 2026-12-21 04:44 UTC · 734 · Present copy inputs validated offline, stock graphics controls captured
 
 VM still running 621.01 on the physical 5090 at boot 20261220-222849, mirrored AndroidTV and MTT, audio disabled. No custom driver ran. Stock probe 734a–c yielded 96 successful presentations. 16/16 traced DISCARD calls included a marked type 0 queue packet with 264 DMA bytes, 3 allocations, 0 patches. FLIP_DISCARD had a marked type 7 packet with zero bytes. The process events do not identify a driver method. See parity.md 734 and lab mission/resume734. This is a control, not a scored benchmark.
