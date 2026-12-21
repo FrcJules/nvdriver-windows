@@ -4,6 +4,12 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 2026-12-21 07:42 UTC · 742 · Y05 QueryCurrentFence outer error absorption
+
+Work branch based on 0ada4ff. PR #114 (`fix/740-umdriverprivate-a12-a14-a32`, Greptile 5/5) merged to main (`7745b70`). REA 1065 (`y05_1065.out`) proved both Y05 `QueryCurrentFence` (`141884550..818`) and Y12 `QueryEngineStatus` (`1418849c0..c60`) absorb null-arg and negative helper statuses into `STATUS_SUCCESS` without modifying `query.current_fence` on early exits. Reproduced red (`mission/resume742/red.log`), updated `dxgk_ddi_query_current_fence`, and added `query_current_fence_absorbs_invalid_arguments_and_preserves_output`. Verified 299/299 release miniport tests and Windows `validate_all.ps1` 6/6 (`largest_stack: 1000`, `simd_instructions: 0`). Signed 621.01 still owns the RTX 5090 and HDMI/MTT clone, System record 54854. Next: open isolated PR for 741+742 onto main (`7745b70`) and continue Priority 1/2 parity sweep (P14 `NotifyAcpiEvent` / P15–P17 power components / A03–A09).
+
+---
+
 ## 2026-12-21 07:38 UTC · 741 · Implement P12 SetStablePowerState (0x2080_206f + +0xBE6C state ordering)
 
 Work branch based on a8b7213. REA 1064 (`p12y05_1064.out`) and red regression in `mission/resume741/red.log`. Implemented `WddmState::set_stable_power_state` (`0x2080_206f`, `[4, 3, 0]` / `[4, 0, 0]`, exact `+0xbe6c` mutation order, non-idempotent per-target dispatch) and wired `dxgk_ddi_set_stable_power_state` in `kernel-wddm/src/dxgk.rs` (PASSIVE_LEVEL GSP forwarding under `gsp_lock`). Windows `validate_all.ps1` 6/6 (`298` miniport callbacks, `largest_stack: 1000`, `simd_instructions: 0`), host workspace tests, clippy, and 298/298 release miniport tests passed. Signed 621.01 still owns the RTX 5090 and HDMI/MTT clone, System record 54854. Next: merge PR #114 once Greptile approves, open isolated PR for 741, and complete Y05 `QueryCurrentFence` prologue/epilogue REA.

@@ -6965,3 +6965,37 @@ fn set_stable_power_state_validates_guards_and_only_one_enables() {
         }
     });
 }
+
+#[test]
+fn query_current_fence_absorbs_invalid_arguments_and_preserves_output() {
+    let mut query = QueryCurrentFence {
+        current_fence: 0x1234_5678,
+        node_ordinal: 0,
+        engine_ordinal: 0,
+    };
+    assert_eq!(
+        unsafe { dxgk_ddi_query_current_fence(null_mut(), from_mut(&mut query).cast()) },
+        0
+    );
+    assert_eq!(query.current_fence, 0x1234_5678);
+    with_adapter(|ctx| {
+        assert_eq!(
+            unsafe { dxgk_ddi_query_current_fence(from_mut(ctx).cast(), null_mut()) },
+            0
+        );
+        for (node, engine) in [(99u32, 0u32), (0, 1), (u32::MAX, u32::MAX)] {
+            let mut bad = QueryCurrentFence {
+                current_fence: 0xdead_beef,
+                node_ordinal: node,
+                engine_ordinal: engine,
+            };
+            assert_eq!(
+                unsafe {
+                    dxgk_ddi_query_current_fence(from_mut(ctx).cast(), from_mut(&mut bad).cast())
+                },
+                0
+            );
+            assert_eq!(bad.current_fence, 0xdead_beef);
+        }
+    });
+}

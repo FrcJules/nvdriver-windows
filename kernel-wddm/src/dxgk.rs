@@ -7520,15 +7520,18 @@ unsafe extern "system" fn dxgk_ddi_collect_dbg_info(adapter: Pvoid, args: Pvoid)
 }
 
 unsafe extern "system" fn dxgk_ddi_query_current_fence(adapter: Pvoid, args: Pvoid) -> NtStatusRaw {
+    // 621.01 141884550..141884818: null adapter, null query, and negative
+    // internal helper statuses (including invalid node/engine) are absorbed
+    // into STATUS_SUCCESS without modifying query.current_fence.
     if adapter.is_null() || args.is_null() {
-        return NtStatus::INVALID_PARAMETER.raw();
+        return NtStatus::SUCCESS.raw();
     }
     let ctx = unsafe { &*adapter.cast::<WddmAdapterContext>() };
     let query = unsafe { &mut *args.cast::<QueryCurrentFence>() };
     // 621.01 0x140e39572..0x140e3971e selects (node, engine). The
     // current topology exposes one physical adapter, hence engine 0.
     let Some(index) = scheduler_node(query.node_ordinal, query.engine_ordinal) else {
-        return NtStatus::INVALID_PARAMETER.raw();
+        return NtStatus::SUCCESS.raw();
     };
     query.current_fence = ctx.lanes[index * 8].completed.load(Ordering::Acquire);
     NtStatus::SUCCESS.raw()
