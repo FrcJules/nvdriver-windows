@@ -4,6 +4,36 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 2026-12-21 04:44 UTC · 734 · Present copy inputs validated offline, stock graphics controls captured
+
+VM still running 621.01 on the physical 5090 at boot 20261220-222849, mirrored AndroidTV and MTT, audio disabled. No custom driver ran. Stock probe 734a–c yielded 96 successful presentations. 16/16 traced DISCARD calls included a marked type 0 queue packet with 264 DMA bytes, 3 allocations, 0 patches. FLIP_DISCARD had a marked type 7 packet with zero bytes. The process events do not identify a driver method. See parity.md 734 and lab mission/resume734. This is a control, not a scored benchmark.
+
+Changes on top of ec24f8c411706260171836be32d4560631abc784 prepare allocation records for the copy writer without connecting them to hardware. Offline 6,336 hardware header cases, 5,152 record comparisons, 4,608 descriptor-to-forced-writer comparisons and all 9,280 earlier writer comparisons passed. Host workspace 742 tests plus 287 release callbacks and suite711. Windows trial734 6/6, 1000 byte maximum frame, zero SIMD. No package or policy change. Preserve the active VM, the three host-only 2509 changes, and the untracked goal prompt. Do not deploy this work branch.
+
+Next establish provider installation and writer selection inside 1419bf120 and account for the 264 bytes. M.v18 for 140e9ab40 updates progress. A forced +30 copy of one rectangle uses at most 124 bytes. Keep HW and SW context paths separate. No claim of hardware parity, resolution of previous TDRs, or completion of the deployment and performance goals.
+
+---
+
+## 2026-12-21 04:33 UTC · 734c · 621.01 VFIO graphics event attribution
+
+734a–b passed 64 presentations, both sizes and both readback modes exactly matching WARP. Same boot 20261220-222849, RTX 5090 32.0.16.2101 SYS 3F8D33495CABEB2FA11EBDCF0B12705E9CCFB4E53005324BCD86E9DEA8BA2AB4, guest ec24f8c411706260171836be32d4560631abc784 plus docs. Gate733 6/6. Repeat 1080p on the same cloned desktop with QPC around Present and a transient real-time DxgKrnl observer. Lab mission/resume734 SHA-256 diag 4514d5b2b9a37726ba7be96e873740688ecb8cf45a13fe1ed3eea35283d48b36, task aed5d2087488c4536804822c548ac3c9a7d7f5dc615de2bbfdbd99bf0a0cd2ac, collector 330590c2fc4ea941241a2429db07577788bba8cd9b0f127c2109c7cc0309649c. Bounded session, no ETL, stop on fault, same audio and health checks. No driver change.
+
+---
+
+## 2026-12-21 04:29 UTC · 734 · VFIO hardware Present controls on 621.01
+
+Guest boot 20261220-222849. Preflight on source ec24f8c411706260171836be32d4560631abc784 (gate733 6/6) with only handoff edits and untracked goal prompt. Signed NVIDIA 32.0.16.2101 on physical RTX 5090, SYS SHA-256 3F8D33495CABEB2FA11EBDCF0B12705E9CCFB4E53005324BCD86E9DEA8BA2AB4. Active console 1, MTT and AndroidTV mirrored at 1920×1080 60 Hz. No new watchdog or crash files or recorded display faults. Audio stopped and disabled. Run bounded hardware controls using tools/present_probe.py SHA-256 71D80A45152D78E742A659398A575526576E9038F7E9BBE1EC467488A1026A4E. Test both sizes with and without readback. Verify physical adapter, HRESULT and pixel sequence in each case. Stop at faults. No custom installation or scored workload.
+
+---
+
+## 2026-12-21 03:29 UTC · 733 · Physical monitor passthrough and signed display driver
+
+The user requested the 5090 and its connected HDMI monitor in win10. Existing VFIO guest boot 20261220-222849, branch work/733-present, HEAD ec24f8c411706260171836be32d4560631abc784, gate733 6/6. No locally built package will be loaded. The previously installed test driver 2508 did not start (Kernel-PnP 3648, Code 52, C0000428), both NVIDIA drivers were stopped and there were no new crash dumps. Windows Audio remains stopped and disabled. Select the existing signed NVIDIA 621.01 package for the physical display. Confirmed oem68.inf, INF SHA-256 961550EE349921B5938B08E10768E4EE36BEEEEA78FE5A02BC8EAFC48529C15A, nvlddmkm.sys SHA-256 3F8D33495CABEB2FA11EBDCF0B12705E9CCFB4E53005324BCD86E9DEA8BA2AB4. Preserve all other packages and signing policy. This is a display handoff, no performance measurement.
+
+**Verified on the same boot.** The signed package switch succeeded without reboot. The physical 5090 is active under 32.0.16.2101, PnP problem 0, nvlddmkm running and nvdriver_wddm stopped. The active console reports AndroidTV (ELD0000) and VDD by MTT (MTT1337) on the same primary DISPLAY3 source, both at 1920×1080 60 Hz. The VM remains running with the monitor assigned. No new watchdog or crash dumps were found. Preserve this desktop unless the user requests a topology change. Record the clone configuration before comparing samples with any prior standalone MTT run.
+
+---
+
 ## 2026-12-21 UTC · 733 · Software Present checks and isolated copy writer, offline checkpoint
 
 **Do not deploy this checkout.** Base 0ec54c3 includes the two changes after bbbe945 (732). The INF still says 20.0.16.2508. No package was installed in this session. Boot 20261220-204340 used the virtual display without RTX passthrough or audio. Both NVIDIA services were stopped. Pending 2509 polling and mapping experiments remain separate on the host.

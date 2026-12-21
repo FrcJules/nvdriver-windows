@@ -4,6 +4,7 @@
 pub mod access;
 pub mod layout;
 pub mod placement;
+pub mod present;
 pub mod query;
 
 use super::AllocationInput;
