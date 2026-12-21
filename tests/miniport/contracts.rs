@@ -6935,7 +6935,7 @@ fn fresh_channel_does_not_falsely_retire_zero_or_high_half_fence() {
 }
 
 #[test]
-fn set_stable_power_state_validates_guards_and_only_one_enables() {
+fn set_stable_power_state_validates_guards_and_requires_live_gsp() {
     // Null adapter or null args are safe no-ops.
     let mut arg = 1u32;
     unsafe { dxgk_ddi_set_stable_power_state(null_mut(), from_mut(&mut arg).cast()) };
@@ -6944,23 +6944,20 @@ fn set_stable_power_state_validates_guards_and_only_one_enables() {
         // Unstarted adapter ignores enable requests.
         unsafe { dxgk_ddi_set_stable_power_state(from_mut(ctx).cast(), from_mut(&mut arg).cast()) };
         assert!(!ctx.wddm_state.stable_power_state);
-        // Started adapter enables only for raw == 1; 2, u32::MAX, and 0 all disable.
+        // Started adapter without a live GSP RM session never fabricates state changes.
         ctx.adapter.lifecycle = nv_win_core::gpu::AdapterLifecycle::Started;
         unsafe { dxgk_ddi_set_stable_power_state(from_mut(ctx).cast(), from_mut(&mut arg).cast()) };
-        assert!(ctx.wddm_state.stable_power_state);
+        assert!(!ctx.wddm_state.stable_power_state);
+        // Disable without a live GSP session preserves prior state instead of falsely clearing it.
+        ctx.wddm_state.stable_power_state = true;
         for disable_val in [2u32, u32::MAX, 0u32] {
-            arg = 1;
-            unsafe {
-                dxgk_ddi_set_stable_power_state(from_mut(ctx).cast(), from_mut(&mut arg).cast())
-            };
-            assert!(ctx.wddm_state.stable_power_state);
             arg = disable_val;
             unsafe {
                 dxgk_ddi_set_stable_power_state(from_mut(ctx).cast(), from_mut(&mut arg).cast())
             };
             assert!(
-                !ctx.wddm_state.stable_power_state,
-                "raw value {disable_val:#x} must disable stable power state"
+                ctx.wddm_state.stable_power_state,
+                "missing GSP backend must preserve prior state on disable {disable_val:#x}"
             );
         }
     });
@@ -6997,5 +6994,35 @@ fn query_current_fence_absorbs_invalid_arguments_and_preserves_output() {
             );
             assert_eq!(bad.current_fence, 0xdead_beef);
         }
+    });
+}
+
+#[test]
+fn set_power_state_distinguishes_adapter_child_and_zero_uid() {
+    assert_eq!(
+        unsafe { dxgk_ddi_set_power_state(null_mut(), u32::MAX, 1, 0) },
+        NtStatus::INVALID_PARAMETER.raw()
+    );
+    with_adapter(|ctx| {
+        let arg = from_mut(ctx).cast();
+        // Invalid device power states (0, 5) return STATUS_INVALID_PARAMETER.
+        for bad_state in [0u32, 5u32, u32::MAX] {
+            assert_eq!(
+                unsafe { dxgk_ddi_set_power_state(arg, u32::MAX, bad_state, 0) },
+                NtStatus::INVALID_PARAMETER.raw()
+            );
+        }
+        assert_eq!(ctx.wddm_state.power_state, 1);
+        // HardwareUid == 0 succeeds without mutating adapter power_state.
+        assert_eq!(unsafe { dxgk_ddi_set_power_state(arg, 0, 4, 0) }, 0);
+        assert_eq!(ctx.wddm_state.power_state, 1);
+        // Child UID (e.g. monitor 0x100) succeeds without putting the adapter in D3.
+        assert_eq!(unsafe { dxgk_ddi_set_power_state(arg, 0x100, 4, 0) }, 0);
+        assert_eq!(ctx.wddm_state.power_state, 1);
+        // Adapter UID (0xFFFF_FFFF) updates adapter power_state and internal state.
+        assert_eq!(unsafe { dxgk_ddi_set_power_state(arg, u32::MAX, 4, 3) }, 0);
+        assert_eq!(ctx.wddm_state.power_state, 4);
+        assert_eq!(unsafe { dxgk_ddi_set_power_state(arg, u32::MAX, 1, 0) }, 0);
+        assert_eq!(ctx.wddm_state.power_state, 1);
     });
 }

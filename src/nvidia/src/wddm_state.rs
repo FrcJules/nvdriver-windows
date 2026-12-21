@@ -1299,6 +1299,25 @@ impl WddmContextEntry {
     }
 }
 
+/// Classified `DxgkDdiSetPowerState` target per 621.01 `14194bf40`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PowerTarget {
+    /// `HardwareUid == 0`: diagnostic only, return success without transition.
+    Skip,
+    /// `HardwareUid == 0xFFFF_FFFF`: adapter power transition (`14194c1b0`).
+    Adapter {
+        internal_state: u32,
+        device_state: u32,
+        action: u32,
+    },
+    /// Nonzero child UID: child-device transition (`+0x1d8 -> +0x3b0`).
+    Child {
+        uid: u32,
+        internal_state: u32,
+        device_state: u32,
+    },
+}
+
 /// Core WDDM miniport state machine owned per adapter.
 pub struct WddmState {
     next_device_handle: u32,
@@ -1311,6 +1330,7 @@ pub struct WddmState {
     next_process_handle: u32,
     next_hw_queue_handle: u32,
     pub power_state: u32,
+    pub internal_power_state: u32,
     pub stable_power_state: bool,
     pub interrupt_mask: u32,
     pub paging_ops_built: u64,
@@ -1345,6 +1365,7 @@ impl WddmState {
             next_process_handle: 0xB000_0001,
             next_hw_queue_handle: 0xE000_0001,
             power_state: 1, // PowerDeviceD0
+            internal_power_state: 1,
             stable_power_state: false,
             interrupt_mask: 0,
             paging_ops_built: 0,
@@ -1375,6 +1396,7 @@ impl WddmState {
         self.next_process_handle = 0xB000_0001;
         self.next_hw_queue_handle = 0xE000_0001;
         self.power_state = 1; // D0
+        self.internal_power_state = 1;
         self.stable_power_state = false;
         self.watchdog = RcWatchdog::new();
         self.sync_timeline = SyncTimeline::new();
@@ -1905,6 +1927,95 @@ impl WddmState {
             self.stable_power_state = false;
             true
         }
+    }
+
+    /// 621.01 P06/P07 (`14197cc70 -> 1418a38c0 -> 14194bf40`):
+    /// adapter UID (`DISPLAY_ADAPTER_HW_ID = 0xFFFF_FFFF`) and sleep/hibernate
+    /// rejection statuses (`0xC000_02C2`, `0xC000_0411`).
+    pub const DISPLAY_ADAPTER_HW_ID: u32 = 0xFFFF_FFFF;
+    pub const STATUS_POWER_SLEEP_GATED: u32 = 0xC000_02C2;
+    pub const STATUS_POWER_HIBERNATE_GATED: u32 = 0xC000_0411;
+
+    /// Exact 621.01 `14194c079..c116` internal power-state mapping.
+    pub const fn internal_power_state_for(
+        device_power_state: u32,
+        action_type: u32,
+    ) -> Option<u32> {
+        match device_power_state {
+            1 => Some(1),
+            2 => Some(2),
+            3 => Some(3),
+            4 => Some(match action_type {
+                3 => 5,     // PowerActionHibernate
+                4..=6 => 6, // ShutdownReset / Shutdown / ShutdownOff
+                _ => 4,
+            }),
+            _ => None,
+        }
+    }
+
+    /// Classifies a `DxgkDdiSetPowerState` request per 621.01 `14197cc70`/`14194bf40`:
+    /// validates `device_power_state` in `1..=4`, applies the sleep/hibernate gate
+    /// (`flag_3b6c_bit3 && !cap_bit1`) before UID handling regardless of target state,
+    /// maps to internal state `1..=6`, and distinguishes `HardwareUid` `0` (skip),
+    /// `0xFFFF_FFFF` (adapter), and child UIDs.
+    pub const fn classify_power_transition(
+        hardware_uid: u32,
+        device_power_state: u32,
+        action_type: u32,
+        sleep_hibernate_gated: bool,
+    ) -> Result<PowerTarget, u32> {
+        let Some(internal_state) = Self::internal_power_state_for(device_power_state, action_type)
+        else {
+            return Err(0xC000_000D);
+        };
+        if sleep_hibernate_gated {
+            if action_type == 2 {
+                return Err(Self::STATUS_POWER_SLEEP_GATED);
+            }
+            if action_type == 3 {
+                return Err(Self::STATUS_POWER_HIBERNATE_GATED);
+            }
+        }
+        match hardware_uid {
+            0 => Ok(PowerTarget::Skip),
+            Self::DISPLAY_ADAPTER_HW_ID => Ok(PowerTarget::Adapter {
+                internal_state,
+                device_state: device_power_state,
+                action: action_type,
+            }),
+            uid => Ok(PowerTarget::Child {
+                uid,
+                internal_state,
+                device_state: device_power_state,
+            }),
+        }
+    }
+
+    #[inline(never)]
+    pub fn apply_power_transition(
+        &mut self,
+        hardware_uid: u32,
+        device_power_state: u32,
+        action_type: u32,
+        sleep_hibernate_gated: bool,
+    ) -> Result<PowerTarget, u32> {
+        let target = Self::classify_power_transition(
+            hardware_uid,
+            device_power_state,
+            action_type,
+            sleep_hibernate_gated,
+        )?;
+        if let PowerTarget::Adapter {
+            internal_state,
+            device_state,
+            ..
+        } = target
+        {
+            self.power_state = device_state;
+            self.internal_power_state = internal_state;
+        }
+        Ok(target)
     }
 
     #[inline(never)]
@@ -3552,5 +3663,71 @@ mod tests {
             true
         }));
         assert!(!st.stable_power_state);
+    }
+
+    #[test]
+    fn power_transition_matches_p06_p07_gate_uid_and_internal_state_table() {
+        let mut st = WddmState::new();
+        assert_eq!((st.power_state, st.internal_power_state), (1, 1));
+        for bad in [0u32, 5, u32::MAX] {
+            assert_eq!(
+                st.apply_power_transition(WddmState::DISPLAY_ADAPTER_HW_ID, bad, 0, false),
+                Err(0xC000_000D)
+            );
+        }
+        // Sleep/hibernate gate precedes UID handling and applies even for D0.
+        assert_eq!(
+            st.apply_power_transition(0, 1, 2, true),
+            Err(WddmState::STATUS_POWER_SLEEP_GATED)
+        );
+        assert_eq!(
+            st.apply_power_transition(0x100, 1, 3, true),
+            Err(WddmState::STATUS_POWER_HIBERNATE_GATED)
+        );
+        assert_eq!(
+            st.apply_power_transition(0, 4, 4, true),
+            Ok(PowerTarget::Skip)
+        );
+        // HardwareUid 0 and child UID never mutate adapter power state.
+        assert_eq!(
+            st.apply_power_transition(0, 4, 3, false),
+            Ok(PowerTarget::Skip)
+        );
+        assert_eq!(
+            st.apply_power_transition(0x1234, 4, 5, false),
+            Ok(PowerTarget::Child {
+                uid: 0x1234,
+                internal_state: 6,
+                device_state: 4,
+            })
+        );
+        assert_eq!((st.power_state, st.internal_power_state), (1, 1));
+        // Adapter UID maps (D0..D3, action) -> internal state 1..6.
+        for (dev, act, expected_internal) in [
+            (1u32, 0u32, 1u32),
+            (2, 2, 2),
+            (3, 3, 3),
+            (4, 0, 4),
+            (4, 2, 4),
+            (4, 3, 5),
+            (4, 4, 6),
+            (4, 5, 6),
+            (4, 6, 6),
+            (4, 7, 4),
+            (4, 9, 4),
+        ] {
+            assert_eq!(
+                st.apply_power_transition(WddmState::DISPLAY_ADAPTER_HW_ID, dev, act, false),
+                Ok(PowerTarget::Adapter {
+                    internal_state: expected_internal,
+                    device_state: dev,
+                    action: act,
+                })
+            );
+            assert_eq!(
+                (st.power_state, st.internal_power_state),
+                (dev, expected_internal)
+            );
+        }
     }
 }

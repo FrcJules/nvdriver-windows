@@ -4,6 +4,12 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 2026-12-21 07:47 UTC · 743 · P06/P07 SetPowerState UID dispatch, sleep/hibernate gate, and internal state map
+
+Work branch based on 7a860bb. REA 1066 (`p06_1066.out`) and red regression in `mission/resume743/red.log`. Implemented `PowerTarget`, `classify_power_transition`, and `apply_power_transition` in `src/nvidia/src/wddm_state.rs`, and wired `dxgk_ddi_set_power_state` in `kernel-wddm/src/dxgk.rs` so `HardwareUid == 0` and child UIDs never mutate adapter `power_state`. Verified Windows `validate_all.ps1` 6/6 (`300` miniport callbacks, `largest_stack: 1000`, `simd_instructions: 0`), host workspace tests, clippy, and 300/300 release miniport tests. Signed 621.01 still owns the RTX 5090 and HDMI/MTT clone, System record 54854. Next: merge PR #115 once Greptile approves, open isolated PR for 743, and continue P08/P09 (`14194c1b0`) / Y14 (`ResetHwEngine`) / A03–A09 sweep.
+
+---
+
 ## 2026-12-21 07:42 UTC · 742 · Y05 QueryCurrentFence outer error absorption
 
 Work branch based on 0ada4ff. PR #114 (`fix/740-umdriverprivate-a12-a14-a32`, Greptile 5/5) merged to main (`7745b70`). REA 1065 (`y05_1065.out`) proved both Y05 `QueryCurrentFence` (`141884550..818`) and Y12 `QueryEngineStatus` (`1418849c0..c60`) absorb null-arg and negative helper statuses into `STATUS_SUCCESS` without modifying `query.current_fence` on early exits. Reproduced red (`mission/resume742/red.log`), updated `dxgk_ddi_query_current_fence`, and added `query_current_fence_absorbs_invalid_arguments_and_preserves_output`. Verified 299/299 release miniport tests and Windows `validate_all.ps1` 6/6 (`largest_stack: 1000`, `simd_instructions: 0`). Signed 621.01 still owns the RTX 5090 and HDMI/MTT clone, System record 54854. Next: open isolated PR for 741+742 onto main (`7745b70`) and continue Priority 1/2 parity sweep (P14 `NotifyAcpiEvent` / P15–P17 power components / A03–A09).

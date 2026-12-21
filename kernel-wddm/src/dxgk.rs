@@ -2901,22 +2901,31 @@ unsafe extern "system" fn dxgk_ddi_control_interrupt3(
 
 unsafe extern "system" fn dxgk_ddi_set_power_state(
     miniport_device_context: Pvoid,
-    _hardware_uid: u32,
+    hardware_uid: u32,
     device_power_state: u32,
-    _action_type: u32,
+    action_type: u32,
 ) -> NtStatusRaw {
     klog::record(
         b"SetPwr",
-        u64::from(_hardware_uid),
+        u64::from(hardware_uid),
         u64::from(device_power_state),
-        u64::from(_action_type),
+        u64::from(action_type),
         0,
     );
     if miniport_device_context.is_null() {
         return NtStatus::INVALID_PARAMETER.raw();
     }
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
-    NtStatus::from_nv_status(ctx.wddm_state.set_power_state(device_power_state)).raw()
+    let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+    match ctx.wddm_state.apply_power_transition(
+        hardware_uid,
+        device_power_state,
+        action_type,
+        false,
+    ) {
+        Ok(_) => NtStatus::SUCCESS.raw(),
+        Err(status) => status as NtStatusRaw,
+    }
 }
 
 unsafe extern "system" fn dxgk_ddi_reset_device(_miniport_device_context: Pvoid) {}
@@ -7803,39 +7812,31 @@ unsafe extern "system" fn dxgk_ddi_set_stable_power_state(adapter: Pvoid, args: 
     let raw_enable = unsafe { *args.cast::<u32>() };
     let enable = raw_enable == 1;
     let mut payload = nv_win_core::wddm_state::WddmState::stable_power_payload(enable);
-    let has_live_gsp = {
-        let _owner = GspLockGuard::acquire(&ctx.gsp_lock);
-        if let Some(gsp) = unsafe { ctx.gsp_session.as_mut() }
-            && gsp.ready
-        {
-            if enable {
-                let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
-                ctx.wddm_state.stable_power_state = true;
-            }
-            let ok = matches!(
-                gsp.forward_rm_control_live(
-                    &mut ctx.bar0_map,
-                    nv_win_core::wddm_state::WddmState::RM_CTRL_STABLE_POWER_STATE,
-                    &mut payload,
-                ),
-                Ok(nv_win_abi::NvStatus::OK)
-            );
-            let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
-            if enable && !ok {
-                ctx.wddm_state.stable_power_state = false;
-            } else if !enable && ok {
-                ctx.wddm_state.stable_power_state = false;
-            }
-            true
-        } else {
-            false
-        }
+    let _owner = GspLockGuard::acquire(&ctx.gsp_lock);
+    let Some(gsp) = (unsafe { ctx.gsp_session.as_mut() }) else {
+        // Without a live GSP RM backend, do not claim stable power changed.
+        return;
     };
-    if !has_live_gsp {
+    if !gsp.ready {
+        return;
+    }
+    if enable {
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
-        let _ = ctx
-            .wddm_state
-            .set_stable_power_state(raw_enable, 0, |_, _| true);
+        ctx.wddm_state.stable_power_state = true;
+    }
+    let ok = matches!(
+        gsp.forward_rm_control_live(
+            &mut ctx.bar0_map,
+            nv_win_core::wddm_state::WddmState::RM_CTRL_STABLE_POWER_STATE,
+            &mut payload,
+        ),
+        Ok(nv_win_abi::NvStatus::OK)
+    );
+    let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+    if enable && !ok {
+        ctx.wddm_state.stable_power_state = false;
+    } else if !enable && ok {
+        ctx.wddm_state.stable_power_state = false;
     }
 }
 
