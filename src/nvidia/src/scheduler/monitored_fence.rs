@@ -16,6 +16,8 @@ pub const MAX_DWORDS: usize = 11;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u32)]
 pub enum Mode {
+    /// 14190c560 initializes this before any configuration is applied.
+    Unset = 0,
     Graphics3D = 1,
     Compute = 2,
     Copy = 3,
@@ -70,6 +72,9 @@ pub fn encode(
     let vh = (value >> 32) as u32;
 
     let mut n = match (mode, wide64) {
+        // An unset mode reaches the diagnostic return. The enclosing
+        // handler still checks its unchanged cursor for page padding.
+        (Mode::Unset, _) => 0,
         // Mode 1 (3D/Graphics): 140e1ef3c (32-bit) / 140e1eea1 (64-bit)
         (Mode::Graphics3D, false) => {
             out[0] = 0x2002_06c0;

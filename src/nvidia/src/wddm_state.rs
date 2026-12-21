@@ -9,6 +9,7 @@ pub mod context;
 pub mod directory;
 pub mod present;
 pub mod publication;
+pub mod queue;
 
 use crate::channels::{GpEntry, HostFormat};
 use crate::fifo;
@@ -1124,6 +1125,7 @@ impl PendingFenceInterrupt {
 /// WDDM 2.4 Hardware Queue entry (`DxgkDdiCreateHwQueue` / `SubmitCommandToHwQueue`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WddmHwQueueEntry {
+    pub configuration: queue::Configuration,
     pub in_use: bool,
     pub handle: u32,
     pub context_handle: u32,
@@ -1136,6 +1138,7 @@ pub struct WddmHwQueueEntry {
 impl WddmHwQueueEntry {
     const fn empty() -> Self {
         Self {
+            configuration: queue::Configuration::EMPTY,
             in_use: false,
             handle: 0,
             context_handle: 0,
@@ -2011,6 +2014,48 @@ impl WddmState {
         context_handle: u32,
         progress_fence_gpu_va: u64,
     ) -> Result<u32, NvStatus> {
+        self.reserve_hw_queue(
+            context_handle,
+            progress_fence_gpu_va,
+            queue::Configuration::EMPTY,
+        )
+    }
+
+    /// Run under the adapter lock. Only inspect graphics queues owned by
+    /// the same context. A failed allocation releases the reservation.
+    #[inline(never)]
+    pub fn create_configured_queue(
+        &mut self,
+        context_handle: u32,
+        progress_fence_gpu_va: u64,
+        request: queue::Request<'_>,
+    ) -> Result<(u32, crate::scheduler::monitored_fence::Mode), NvStatus> {
+        use crate::scheduler::monitored_fence::Mode;
+        let has_graphics = self.hw_queues.iter().any(|q| {
+            q.in_use
+                && q.context_handle == context_handle
+                && q.configuration.mode == Mode::Graphics3D
+        });
+        let config = queue::Configuration::select(
+            request.flags,
+            request.private,
+            request.role,
+            request.class,
+            request.support,
+            has_graphics,
+        )
+        .ok_or(NvStatus::INSUFFICIENT_RESOURCES)?;
+        let handle = self.reserve_hw_queue(context_handle, progress_fence_gpu_va, config)?;
+        Ok((handle, config.mode))
+    }
+
+    #[inline(never)]
+    fn reserve_hw_queue(
+        &mut self,
+        context_handle: u32,
+        progress_fence_gpu_va: u64,
+        configuration: queue::Configuration,
+    ) -> Result<u32, NvStatus> {
         let slot = self
             .hw_queues
             .iter_mut()
@@ -2019,6 +2064,7 @@ impl WddmState {
         let handle = self.next_hw_queue_handle;
         self.next_hw_queue_handle = self.next_hw_queue_handle.wrapping_add(1);
         *slot = WddmHwQueueEntry {
+            configuration,
             in_use: true,
             handle,
             context_handle,

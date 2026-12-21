@@ -4665,13 +4665,61 @@ unsafe extern "system" fn dxgk_ddi_create_hw_queue(
     // The runtime handle is an input, never a valid output on failure.
     // 621.01 1419093DF-3F9 writes the constructor result even when null.
     arg.h_hw_queue = core::ptr::null_mut();
-    let handle = {
+    use nv_win_core::wddm_state::queue;
+    // 14190d16f..d1c0. Null bypasses validation regardless of length.
+    // Snapshot the bounded request before raising IRQL. The remainder
+    // of the private block includes outputs owned by the provider.
+    let data = if arg.p_private_driver_data.is_null() {
+        None
+    } else if arg.private_driver_data_size as usize != queue::PRIVATE_BYTES {
+        return NtStatus::INSUFFICIENT_RESOURCES.raw();
+    } else {
+        // Only the header, flags and selected parameters are inputs to
+        // admission. Do not read the output fields at +40 and beyond.
+        let mut snapshot = [0u8; queue::PRIVATE_BYTES];
+        let source = arg.p_private_driver_data.cast::<u8>();
+        // SAFETY: the supplied input is exactly PRIVATE_BYTES. The local
+        // destination is disjoint and no caller pointer escapes.
+        unsafe {
+            core::ptr::copy_nonoverlapping(source, snapshot.as_mut_ptr(), 0x14);
+            if snapshot[0x11] & 8 != 0 {
+                core::ptr::copy_nonoverlapping(
+                    source.add(0x18),
+                    snapshot.as_mut_ptr().add(0x18),
+                    0x14,
+                );
+            } else {
+                core::ptr::copy_nonoverlapping(
+                    source.add(0x14),
+                    snapshot.as_mut_ptr().add(0x14),
+                    4,
+                );
+            }
+        }
+        Some(snapshot)
+    };
+    let Some((role, _)) =
+        nv_win_core::rmapi::context_descriptor(cw.node_ordinal, ctx.preemption_caps)
+    else {
+        return NtStatus::INSUFFICIENT_RESOURCES.raw();
+    };
+    let request = queue::Request {
+        flags: arg.flags,
+        private: data.as_ref().map(|b| b.as_slice()),
+        role,
+        class: cw.policy.class,
+        // The current WDDM 2.6 provider supplies neither the adapter's
+        // explicit graphics grant nor a process-owned external ring.
+        support: queue::Support::default(),
+    };
+    let (handle, mode) = {
         let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
-        match ctx
-            .wddm_state
-            .create_hw_queue(cw.handle, arg.hw_queue_progress_fence_gpu_va)
-        {
-            Ok(h) => h,
+        match ctx.wddm_state.create_configured_queue(
+            cw.handle,
+            arg.hw_queue_progress_fence_gpu_va,
+            request,
+        ) {
+            Ok(result) => result,
             Err(e) => return NtStatus::from_nv_status(e).raw(),
         }
     };
@@ -4691,10 +4739,16 @@ unsafe extern "system" fn dxgk_ddi_create_hw_queue(
         let w = raw.cast::<WddmHwQueueWrapper>();
         (*w).adapter = cw.adapter;
         (*w).handle = handle;
-        (*w).fence_mode = nv_win_core::rmapi::monitored_fence_mode(cw.node_ordinal);
+        (*w).fence_mode = mode;
         (*w).owner = h_context as usize;
         (*w).fence_cpu_va = AtomicU64::new(0);
         (*w).fence_gpu_va = AtomicU64::new(0);
+        // 14190c6a4..6a9. Only initialize dxgkrnl's queue progress
+        // storage during creation. Never advance it during submission.
+        let progress = arg.hw_queue_progress_fence_cpu_va.cast::<u64>();
+        if !progress.is_null() {
+            progress.write_unaligned(0);
+        }
         arg.h_hw_queue = raw;
     }
     NtStatus::SUCCESS.raw()

@@ -2228,18 +2228,6 @@ pub fn context_descriptor(
     Some((node.id, caps.context_flags(node.physical_role())?))
 }
 
-/// Maps a logical WDDM node ordinal to the 621.01 `SignalMonitoredFence` engine mode
-/// (`queue + 0xe24`) by its engine role ID (`NODES[ordinal].id`), never a hardcoded ordinal.
-pub fn monitored_fence_mode(ordinal: u32) -> crate::scheduler::monitored_fence::Mode {
-    use crate::scheduler::monitored_fence::Mode;
-    match NODES.get(ordinal as usize).map(|n| n.id) {
-        Some(0x18) => Mode::Compute,
-        Some(0x1d) => Mode::Paging,
-        Some(0xb..=0x10) => Mode::Copy,
-        _ => Mode::Graphics3D,
-    }
-}
-
 /// Both virtual selectors use the same logical node table. In
 /// particular, do not substitute a graphics ordinal for a missing role.
 pub fn role_ordinal(role: u32) -> Option<u32> {

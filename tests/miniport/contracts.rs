@@ -193,6 +193,112 @@ fn context(ctx: &mut WddmAdapterContext) -> WddmContextWrapper {
     }
 }
 
+fn queue_data(flags: u32) -> [u32; 45] {
+    let mut p = [0u32; 45];
+    p[..5].copy_from_slice(&[0x4e564441, 0x1ffff, 0xb4, 1, flags]);
+    p
+}
+
+#[test]
+fn queue_private_rejection_precedes_allocation_and_progress_clear() {
+    with_adapter(|ctx| {
+        let mut c = context(ctx);
+        let owner = from_mut(&mut c).cast();
+        for (len, field, value) in [
+            (0, 4, 0),
+            (15, 4, 0),
+            (16, 4, 0),
+            (179, 4, 0),
+            (181, 4, 0),
+            (180, 0, 0),
+            (180, 1, 0),
+            (180, 2, 0xb3),
+            (180, 3, 0),
+            (180, 4, 1),
+            (180, 4, 0x241),
+            (180, 4, 0x300),
+            (180, 4, 0x400),
+            (180, 4, 0x600),
+            (180, 4, 0x800),
+        ] {
+            let mut data = queue_data(0);
+            data[field] = value;
+            let mut progress = 0x1_0000_0001u64;
+            let mut a: DxgkArgCreateHwQueue = unsafe { core::mem::zeroed() };
+            a.h_hw_queue = owner;
+            a.private_driver_data_size = len;
+            a.p_private_driver_data = data.as_mut_ptr().cast();
+            a.hw_queue_progress_fence_cpu_va = from_mut(&mut progress).cast();
+            assert_eq!(
+                unsafe { dxgk_ddi_create_hw_queue(owner, &mut a) },
+                NtStatus::INSUFFICIENT_RESOURCES.raw(),
+                "{len} {field} {value:x}"
+            );
+            assert!(a.h_hw_queue.is_null());
+            assert_eq!(progress, 0x1_0000_0001);
+            assert_eq!(crate::host::pool_balance(), 0);
+        }
+        for _ in 0..nv_win_core::wddm_state::MAX_WDDM_HW_QUEUES {
+            ctx.wddm_state.create_hw_queue(c.handle, 0x20000).unwrap();
+        }
+    });
+}
+
+#[test]
+fn queue_private_selection_and_parent_class_control_signal_packet() {
+    with_adapter(|ctx| {
+        ctx.preemption_caps.wide_signal = true;
+        for (class, flags, mode, emitted) in [
+            (1, None, 1, 9),
+            (0, None, 0, 0),
+            (1, Some(0), 0, 0),
+            (1, Some(0x200), 2, 9),
+            (0, Some(0x640), 2, 9),
+        ] {
+            let mut c = context(ctx);
+            c.policy.class = class;
+            let owner = from_mut(&mut c).cast();
+            let mut data = queue_data(flags.unwrap_or(0));
+            let mut progress = 0x1_0000_0001u64;
+            let mut a: DxgkArgCreateHwQueue = unsafe { core::mem::zeroed() };
+            a.private_driver_data_size = 180;
+            if flags.is_some() {
+                a.p_private_driver_data = data.as_mut_ptr().cast();
+            }
+            a.hw_queue_progress_fence_cpu_va = from_mut(&mut progress).cast();
+            assert_eq!(unsafe { dxgk_ddi_create_hw_queue(owner, &mut a) }, 0);
+            assert_eq!(progress, 0);
+            assert_eq!(
+                unsafe { (*a.h_hw_queue.cast::<WddmHwQueueWrapper>()).fence_mode as u32 },
+                mode
+            );
+            let mut page = PagingBytes([0xabab_abab; 1024]);
+            let mut s: DxgkArgSignalMonitoredFence = unsafe { core::mem::zeroed() };
+            s.kernel_submission_type = 2;
+            s.h_hw_queue = a.h_hw_queue;
+            s.p_dma_buffer = page.0[57..].as_mut_ptr().cast();
+            s.dma_size = 44;
+            s.monitored_fence_gpu_va = 0x400000;
+            s.monitored_fence_value = 0x1_0000_0002;
+            s.monitored_fence_cpu_va = from_mut(&mut progress).cast();
+            assert_eq!(unsafe { dxgk_ddi_signal_monitored_fence(owner, &mut s) }, 0);
+            assert_eq!(progress, 0);
+            assert_eq!(s.p_dma_buffer, page.0[57 + emitted..].as_mut_ptr().cast());
+            assert_eq!(s.dma_size, 44 - 4 * emitted as u32);
+            if mode == 2 {
+                assert_eq!(
+                    &page.0[57..66],
+                    &[0x20042056, 2, 1, 0x400000, 0, 0x2001205a, 0x1010, 0x2001205a, 0x2003]
+                );
+            }
+            assert!(page.0[..57].iter().all(|&n| n == 0xabab_abab));
+            assert!(page.0[57 + emitted..].iter().all(|&n| n == 0xabab_abab));
+            assert_eq!(unsafe { dxgk_ddi_destroy_hw_queue(a.h_hw_queue) }, 0);
+        }
+        assert_eq!(crate::host::pool_balance(), 0);
+    });
+}
+
 #[test]
 fn queue_allocation_failure_clears_handle_and_releases_reservation() {
     with_adapter(|ctx| {
