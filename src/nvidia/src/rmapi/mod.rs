@@ -2724,6 +2724,74 @@ impl PreNodePair {
     }
 }
 
+/// 621.01 UMDRIVERPRIVATE A28/A29 (`141976050`, `141957328..457`):
+/// lazy cached descriptor payload (`+0xbce8` length DWORD, `+0xbcec..+0xcc8a` `0xf9e`-byte
+/// capacity). Keeps zero vendor data; models exact lazy-init, oversize/alloc/fetch failure
+/// cleanup, zero-length preservation, and bounded copy/zeroing semantics with synthetic buffers.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct CachedPrivateBlob {
+    pub populated: bool,
+    pub len: u32,
+}
+
+impl CachedPrivateBlob {
+    pub const LEN_OFFSET: usize = 0xbce8;
+    pub const DATA_OFFSET: usize = 0xbcec;
+    pub const MAX_LEN: usize = 0x0f9e;
+    pub const STATUS_INSUFFICIENT_RESOURCES: u32 = 0xC000_009A;
+
+    /// `141976050`: lazily queries size, validates `<= 0xf9e`, allocates, and fetches payload.
+    /// Idempotent when `self.populated` is already true. Cleans up and clears `len = 0` on
+    /// oversize, allocation failure, or fetch failure.
+    pub fn populate(
+        &mut self,
+        backing: &mut [u8],
+        query_size: impl FnOnce() -> Result<u32, u32>,
+        alloc_ok: bool,
+        fetch: impl FnOnce(&mut [u8]) -> Result<(), u32>,
+    ) -> Result<(), u32> {
+        if self.populated {
+            return Ok(());
+        }
+        let size = query_size()?;
+        if size as usize > Self::MAX_LEN || size as usize > backing.len() || !alloc_ok {
+            self.len = 0;
+            return Err(Self::STATUS_INSUFFICIENT_RESOURCES);
+        }
+        if let Err(err) = fetch(&mut backing[..size as usize]) {
+            self.populated = false;
+            self.len = 0;
+            return Err(err);
+        }
+        self.populated = true;
+        self.len = size;
+        Ok(())
+    }
+
+    /// `141957328..457`: publishes length at `+0xbce8` and payload at `+0xbcec..+0xcc8a`.
+    /// Skips publication if `!self.populated`. When `self.len == 0`, leaves `+0xbcec..`
+    /// untouched. When `self.len > 0xf9e` or `backing` is shorter, zeroes all `0xf9e` bytes.
+    pub fn publish(self, backing: Option<&[u8]>, out: &mut [u8]) {
+        if out.len() < UMDRIVERPRIVATE_SIZE_621 || !self.populated {
+            return;
+        }
+        out[Self::LEN_OFFSET..Self::LEN_OFFSET + 4].copy_from_slice(&self.len.to_le_bytes());
+        let len = self.len as usize;
+        if len == 0 {
+            return;
+        }
+        let dst = &mut out[Self::DATA_OFFSET..Self::DATA_OFFSET + Self::MAX_LEN];
+        match backing {
+            Some(src) if len <= Self::MAX_LEN && len <= src.len() => {
+                dst[..len].copy_from_slice(&src[..len]);
+            }
+            _ => {
+                dst.fill(0);
+            }
+        }
+    }
+}
+
 /// 621.01 UMDRIVERPRIVATE A20 (`141975c6c..ca5`):
 /// reads registry key `EnableGR1374` (`14195a0e0`), defaulting to `0` on negative status,
 /// and updates bit 0 of `u32[reply + 0x7d47]` (`process_table + 0xd8`) while preserving bits `1..=31`.
@@ -6087,6 +6155,94 @@ mod tests {
             out[DisplayPrivateEnumeration::DEST_BASE + 15 * 0x210 + 4],
             15
         );
+    }
+
+    #[test]
+    fn cached_private_blob_matches_a28_a29_lazy_init_bounds_and_failure_cleanup() {
+        let mut backing = vec![0u8; CachedPrivateBlob::MAX_LEN];
+        let mut blob = CachedPrivateBlob::default();
+        let mut out = vec![0xa5u8; UMDRIVERPRIVATE_SIZE_621];
+
+        // Unpopulated blob skips both length and payload writes.
+        blob.publish(Some(&backing), &mut out);
+        assert_eq!(out[CachedPrivateBlob::LEN_OFFSET], 0xa5);
+
+        // Size query failure propagates status and leaves unpopulated.
+        assert_eq!(
+            blob.populate(&mut backing, || Err(0xC01E_051D), true, |_| panic!()),
+            Err(0xC01E_051D)
+        );
+        assert!(!blob.populated);
+
+        // Oversize (> 0xf9e) and allocation failure return STATUS_INSUFFICIENT_RESOURCES.
+        assert_eq!(
+            blob.populate(
+                &mut backing,
+                || Ok((CachedPrivateBlob::MAX_LEN + 1) as u32),
+                true,
+                |_| panic!()
+            ),
+            Err(CachedPrivateBlob::STATUS_INSUFFICIENT_RESOURCES)
+        );
+        assert_eq!(
+            blob.populate(&mut backing, || Ok(16), false, |_| panic!()),
+            Err(CachedPrivateBlob::STATUS_INSUFFICIENT_RESOURCES)
+        );
+
+        // Fetch failure cleans up populated/len and propagates status.
+        assert_eq!(
+            blob.populate(&mut backing, || Ok(16), true, |_| Err(0xC01E_051E)),
+            Err(0xC01E_051E)
+        );
+        assert!(!blob.populated);
+        assert_eq!(blob.len, 0);
+
+        // Successful synthetic populate + idempotent second call.
+        blob.populate(
+            &mut backing,
+            || Ok(6),
+            true,
+            |dst| {
+                dst.copy_from_slice(&[1, 2, 3, 4, 5, 6]);
+                Ok(())
+            },
+        )
+        .unwrap();
+        blob.populate(&mut backing, || panic!(), false, |_| panic!())
+            .unwrap();
+        blob.publish(Some(&backing), &mut out);
+        assert_eq!(
+            out[CachedPrivateBlob::LEN_OFFSET..CachedPrivateBlob::LEN_OFFSET + 4],
+            6u32.to_le_bytes()
+        );
+        assert_eq!(
+            &out[CachedPrivateBlob::DATA_OFFSET..CachedPrivateBlob::DATA_OFFSET + 6],
+            &[1, 2, 3, 4, 5, 6]
+        );
+        assert_eq!(out[CachedPrivateBlob::DATA_OFFSET + 6], 0xa5);
+
+        // Zero-length populated blob writes 0 length and leaves payload untouched.
+        let zero_blob = CachedPrivateBlob {
+            populated: true,
+            len: 0,
+        };
+        zero_blob.publish(Some(&backing), &mut out);
+        assert_eq!(
+            out[CachedPrivateBlob::LEN_OFFSET..CachedPrivateBlob::LEN_OFFSET + 4],
+            0u32.to_le_bytes()
+        );
+        assert_eq!(out[CachedPrivateBlob::DATA_OFFSET], 1);
+
+        // Missing backing or oversize length zeroes all 0xf9e payload bytes.
+        let bad_blob = CachedPrivateBlob {
+            populated: true,
+            len: (CachedPrivateBlob::MAX_LEN + 1) as u32,
+        };
+        bad_blob.publish(Some(&backing), &mut out);
+        assert!(out[CachedPrivateBlob::DATA_OFFSET
+            ..CachedPrivateBlob::DATA_OFFSET + CachedPrivateBlob::MAX_LEN]
+            .iter()
+            .all(|&b| b == 0));
     }
 }
 

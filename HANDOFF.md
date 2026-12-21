@@ -4,6 +4,12 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 2026-12-21 08:33 UTC · 751 · UMDRIVERPRIVATE A28/A29 CachedPrivateBlob & state_lock A34 snapshot
+
+Work branch based on 750. Static disassembly (`a28a29_1077.txt`) on 621.01. Implemented `CachedPrivateBlob` (`141976050`, `141957328..457` lazy init, bounds, failure cleanup, zero-fill) in `src/nvidia/src/rmapi/mod.rs` with zero vendor data, and protected the live `WideMemoryFields` snapshot in `dxgk_ddi_query_adapter_info` under `ctx.state_lock`. Signed 621.01 still owns the RTX 5090 and HDMI/MTT clone, System record 54854. Next: push `state_lock` fix to PR #117, merge PR #117 once Greptile approves, open isolated PR for 748–751, and continue offline parity closure.
+
+---
+
 ## 2026-12-21 08:30 UTC · 750 · UMDRIVERPRIVATE A20 ProcessPolicy, A21/A22 DisplayPrivateEnumeration & live A34 wiring
 
 Work branch based on 3622be1. Static disassembly (`sync2472_1075.txt`, `a21a22_1076.txt`) on 621.01. Implemented `ProcessPolicy` (A20 `EnableGR1374` at `+0x7d47` bit 0 preserving bits `1..=31`) and `DisplayPrivateEnumeration` (A21/A22 `1419579e7..ad0`) in `src/nvidia/src/rmapi/mod.rs`, wired live `vram_total()` and `WddmState::cpu_aperture_mapped_bytes()` into `UmDriverPrivate` in `kernel-wddm/src/dxgk.rs`, and added miniport test `umdriver_private_publishes_live_vram_and_cpu_aperture_wide_fields`. Signed 621.01 still owns the RTX 5090 and HDMI/MTT clone, System record 54854. Next: merge PR #117 once Greptile approves, open isolated PR for 748–750, and continue 2472 timeout closure & remaining parity groups.
