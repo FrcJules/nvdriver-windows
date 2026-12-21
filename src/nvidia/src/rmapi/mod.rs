@@ -2491,6 +2491,83 @@ pub fn fill_segment_header(out: &mut [u8]) -> Result<(), NvStatus> {
     Ok(())
 }
 
+/// 621.01 P03 QAI `NodePerfData` (`1419551f0`): exact `0x2C`-byte output,
+/// clearing only `[0x00..0x24)` and preserving `MaxTransitionLatency` (`[0x24..0x2C)`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct NodePerfData {
+    pub current_khz: u32,
+    pub max_khz: u32,
+    pub voltage_uv: u32,
+    pub voltage_max_uv: u32,
+}
+
+impl NodePerfData {
+    pub const SIZE: usize = 0x2c;
+    pub const CLEAR_LEN: usize = 0x24;
+
+    pub fn encode(self, out: &mut [u8]) -> Result<(), NvStatus> {
+        if out.len() != Self::SIZE {
+            return Err(NvStatus::INVALID_ARGUMENT);
+        }
+        out[..Self::CLEAR_LEN].fill(0);
+        let cur_hz = u64::from(self.current_khz) * 1_000;
+        let max_hz = u64::from(self.max_khz) * 1_000;
+        let cur_mv = self.voltage_uv / 1_000;
+        let max_mv = self.voltage_max_uv / 1_000;
+        out[0x00..0x08].copy_from_slice(&cur_hz.to_le_bytes());
+        out[0x08..0x10].copy_from_slice(&max_hz.to_le_bytes());
+        out[0x10..0x18].copy_from_slice(&max_hz.to_le_bytes());
+        out[0x18..0x1c].copy_from_slice(&cur_mv.to_le_bytes());
+        out[0x1c..0x20].copy_from_slice(&max_mv.to_le_bytes());
+        out[0x20..0x24].copy_from_slice(&max_mv.to_le_bytes());
+        Ok(())
+    }
+}
+
+/// 621.01 P03 QAI `AdapterPerfData` (`141953090`): exact `0x35`-byte packed output,
+/// clearing all 53 bytes after validation.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct AdapterPerfData {
+    pub memory_khz: u32,
+    pub memory_max_khz: u32,
+    pub fan_rpm: u32,
+    pub power_deci_pct: u32,
+    pub temp_deci_c: u32,
+}
+
+impl AdapterPerfData {
+    pub const SIZE: usize = 0x35;
+
+    /// `1419536d2`: `floor((raw * 1000 mod 2^32) / reference)`, zero if `reference == 0`.
+    pub const fn scale_power_deci_pct(raw: u32, reference: u32) -> u32 {
+        match raw.wrapping_mul(1_000).checked_div(reference) {
+            Some(v) => v,
+            None => 0,
+        }
+    }
+
+    /// `141953a3e`: Q8 Celsius to deci-Celsius `(raw * 10 mod 2^32) >> 8`.
+    pub const fn scale_temp_q8_deci_c(raw_q8: u32) -> u32 {
+        raw_q8.wrapping_mul(10) >> 8
+    }
+
+    pub fn encode(self, out: &mut [u8]) -> Result<(), NvStatus> {
+        if out.len() != Self::SIZE {
+            return Err(NvStatus::INVALID_ARGUMENT);
+        }
+        out.fill(0);
+        let cur_hz = u64::from(self.memory_khz) * 1_000;
+        let max_hz = u64::from(self.memory_max_khz) * 1_000;
+        out[0x00..0x08].copy_from_slice(&cur_hz.to_le_bytes());
+        out[0x08..0x10].copy_from_slice(&max_hz.to_le_bytes());
+        out[0x10..0x18].copy_from_slice(&max_hz.to_le_bytes());
+        out[0x28..0x2c].copy_from_slice(&self.fan_rpm.to_le_bytes());
+        out[0x2c..0x30].copy_from_slice(&self.power_deci_pct.to_le_bytes());
+        out[0x30..0x34].copy_from_slice(&self.temp_deci_c.to_le_bytes());
+        Ok(())
+    }
+}
+
 /// 621.01 UMDRIVERPRIVATE A12 (`141955c60`): GR context header (`+0x6fc3`,
 /// `+0x6fc7`) and up to 8 ZCULL slots (`+0x6fcb + 0x28*i`, `0x2080_1206`).
 /// Zero-fills the entire `0x148`-byte region `[+0x6fc3, +0x710b)`, writes both
@@ -5387,6 +5464,94 @@ mod tests {
                 0
             );
         }
+    }
+
+    #[test]
+    fn node_and_adapter_perf_data_match_p03_exact_sizes_and_scaling() {
+        let mut short = [0u8; 0x20];
+        assert_eq!(
+            NodePerfData::default().encode(&mut short),
+            Err(NvStatus::INVALID_ARGUMENT)
+        );
+        let mut node_buf = [0xa5u8; NodePerfData::SIZE];
+        let latency = 0xfeed_face_cafe_babeu64;
+        node_buf[0x24..0x2c].copy_from_slice(&latency.to_le_bytes());
+        assert_eq!(
+            NodePerfData {
+                current_khz: 2_407_000,
+                max_khz: 3_090_000,
+                voltage_uv: 950_999,
+                voltage_max_uv: 1_075_500,
+            }
+            .encode(&mut node_buf),
+            Ok(())
+        );
+        assert_eq!(
+            u64::from_le_bytes(node_buf[0x00..0x08].try_into().unwrap()),
+            2_407_000_000
+        );
+        assert_eq!(
+            u64::from_le_bytes(node_buf[0x08..0x10].try_into().unwrap()),
+            3_090_000_000
+        );
+        assert_eq!(
+            u64::from_le_bytes(node_buf[0x10..0x18].try_into().unwrap()),
+            3_090_000_000
+        );
+        assert_eq!(
+            u32::from_le_bytes(node_buf[0x18..0x1c].try_into().unwrap()),
+            950
+        );
+        assert_eq!(
+            u32::from_le_bytes(node_buf[0x1c..0x20].try_into().unwrap()),
+            1_075
+        );
+        assert_eq!(
+            u32::from_le_bytes(node_buf[0x20..0x24].try_into().unwrap()),
+            1_075
+        );
+        assert_eq!(
+            u64::from_le_bytes(node_buf[0x24..0x2c].try_into().unwrap()),
+            latency
+        );
+
+        let mut bad_adp = [0u8; 0x38];
+        assert_eq!(
+            AdapterPerfData::default().encode(&mut bad_adp),
+            Err(NvStatus::INVALID_ARGUMENT)
+        );
+        assert_eq!(AdapterPerfData::scale_power_deci_pct(150_000, 0), 0);
+        assert_eq!(AdapterPerfData::scale_power_deci_pct(150_000, 575_000), 260);
+        assert_eq!(AdapterPerfData::scale_temp_q8_deci_c(65 << 8), 650);
+        let mut adp_buf = [0xa5u8; AdapterPerfData::SIZE];
+        assert_eq!(
+            AdapterPerfData {
+                memory_khz: 14_001_000,
+                memory_max_khz: 14_001_000,
+                fan_rpm: 1_850,
+                power_deci_pct: AdapterPerfData::scale_power_deci_pct(150_000, 575_000),
+                temp_deci_c: AdapterPerfData::scale_temp_q8_deci_c(65 << 8),
+            }
+            .encode(&mut adp_buf),
+            Ok(())
+        );
+        assert_eq!(
+            u64::from_le_bytes(adp_buf[0x00..0x08].try_into().unwrap()),
+            14_001_000_000
+        );
+        assert_eq!(
+            u32::from_le_bytes(adp_buf[0x28..0x2c].try_into().unwrap()),
+            1_850
+        );
+        assert_eq!(
+            u32::from_le_bytes(adp_buf[0x2c..0x30].try_into().unwrap()),
+            260
+        );
+        assert_eq!(
+            u32::from_le_bytes(adp_buf[0x30..0x34].try_into().unwrap()),
+            650
+        );
+        assert_eq!(adp_buf[0x34], 0);
     }
 }
 

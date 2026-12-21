@@ -2917,11 +2917,12 @@ unsafe extern "system" fn dxgk_ddi_set_power_state(
     }
     let ctx = unsafe { &mut *miniport_device_context.cast::<WddmAdapterContext>() };
     let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
+    let gated = ctx.wddm_state.sleep_hibernate_gated;
     match ctx.wddm_state.apply_power_transition(
         hardware_uid,
         device_power_state,
         action_type,
-        false,
+        gated,
     ) {
         Ok(_) => NtStatus::SUCCESS.raw(),
         Err(status) => status as NtStatusRaw,
@@ -3369,27 +3370,28 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
             }
         }
         Some(QueryAdapterInfoType::NodePerfData) => {
-            if q.output_data.is_null() || q.output_data_size < 0x20 {
+            // 621.01 1419551f0: exact 0x2C-byte output; clears [0..0x24) and
+            // preserves MaxTransitionLatency [0x24..0x2C).
+            if q.output_data.is_null()
+                || q.output_data_size as usize != nv_win_core::rmapi::NodePerfData::SIZE
+            {
                 NtStatus::INVALID_PARAMETER.raw()
             } else {
                 let out = unsafe {
                     core::slice::from_raw_parts_mut(
                         q.output_data.cast::<u8>(),
-                        q.output_data_size as usize,
+                        nv_win_core::rmapi::NodePerfData::SIZE,
                     )
                 };
-                out.fill(0);
-                // DXGK_NODE_PERFDATA: Frequency / MaxFrequency / MaxFrequencyOC (Hz)
-                let hz: u64 = 2_407_000_000;
-                out[0x00..0x08].copy_from_slice(&hz.to_le_bytes());
-                out[0x08..0x10].copy_from_slice(&hz.to_le_bytes());
-                out[0x10..0x18].copy_from_slice(&hz.to_le_bytes());
+                let _ = nv_win_core::rmapi::NodePerfData::default().encode(out);
                 NtStatus::SUCCESS.raw()
             }
         }
         Some(QueryAdapterInfoType::AdapterPerfData) => {
-            // Packed `#pragma pack(push, 1)` in `d3dkmdt.h:1493..2501` -> `sizeof(DXGK_ADAPTER_PERFDATA) == 0x35`.
-            if q.output_data.is_null() || q.output_data_size < 0x35 {
+            // 621.01 141953090: packed `#pragma pack(push, 1)` exact 0x35-byte output.
+            if q.output_data.is_null()
+                || q.output_data_size as usize != nv_win_core::rmapi::AdapterPerfData::SIZE
+            {
                 NtStatus::INVALID_PARAMETER.raw()
             } else {
                 let mut temp_deci_c: u32 = 0;
@@ -3420,20 +3422,14 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                 let out = unsafe {
                     core::slice::from_raw_parts_mut(
                         q.output_data.cast::<u8>(),
-                        q.output_data_size as usize,
+                        nv_win_core::rmapi::AdapterPerfData::SIZE,
                     )
                 };
-                out.fill(0);
-                // DXGK_ADAPTER_PERFDATA (d3dkmdt.h, 0x38 B):
-                // +0x00 MemoryFrequency, +0x08 MaxMemoryFrequency, +0x10 MaxMemoryFrequencyOC,
-                // +0x28 FanRPM, +0x2c Power (0.1%), +0x30 Temperature (0.1 C)
-                let mem_hz: u64 = 14_000_000_000;
-                out[0x00..0x08].copy_from_slice(&mem_hz.to_le_bytes());
-                out[0x08..0x10].copy_from_slice(&mem_hz.to_le_bytes());
-                out[0x10..0x18].copy_from_slice(&mem_hz.to_le_bytes());
-                out[0x28..0x2c].copy_from_slice(&0u32.to_le_bytes());
-                out[0x2c..0x30].copy_from_slice(&73u32.to_le_bytes());
-                out[0x30..0x34].copy_from_slice(&temp_deci_c.to_le_bytes());
+                let _ = nv_win_core::rmapi::AdapterPerfData {
+                    temp_deci_c,
+                    ..Default::default()
+                }
+                .encode(out);
                 NtStatus::SUCCESS.raw()
             }
         }

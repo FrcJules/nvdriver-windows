@@ -7024,5 +7024,107 @@ fn set_power_state_distinguishes_adapter_child_and_zero_uid() {
         assert_eq!(ctx.wddm_state.power_state, 4);
         assert_eq!(unsafe { dxgk_ddi_set_power_state(arg, u32::MAX, 1, 0) }, 0);
         assert_eq!(ctx.wddm_state.power_state, 1);
+        // Sleep/hibernate gate runs through the DDI callback before UID dispatch.
+        ctx.wddm_state.sleep_hibernate_gated = true;
+        assert_eq!(
+            unsafe { dxgk_ddi_set_power_state(arg, 0, 1, 2) },
+            nv_win_core::wddm_state::WddmState::STATUS_POWER_SLEEP_GATED as NtStatusRaw
+        );
+        assert_eq!(
+            unsafe { dxgk_ddi_set_power_state(arg, 0x100, 1, 3) },
+            nv_win_core::wddm_state::WddmState::STATUS_POWER_HIBERNATE_GATED as NtStatusRaw
+        );
+    });
+}
+
+#[test]
+fn perf_data_queries_require_exact_sizes_and_preserve_node_latency() {
+    with_adapter(|ctx| {
+        let adapter = from_mut(ctx).cast();
+        // NodePerfData requires exact 0x2C output size (rejects 0x20, 0x2B, and 0x30).
+        for bad_len in [0x20usize, 0x2b, 0x30] {
+            let mut buf = [0xa5u8; 0x30];
+            let mut q = DxgkArgQueryAdapterInfo {
+                r#type: QueryAdapterInfoType::NodePerfData as u32,
+                _pad0: 0,
+                input_data: null_mut(),
+                input_data_size: 0,
+                _pad1: 0,
+                output_data: buf.as_mut_ptr().cast(),
+                output_data_size: bad_len as u32,
+                flags: 0,
+                h_kmd_process_handle: null_mut(),
+            };
+            assert_eq!(
+                unsafe { dxgk_ddi_query_adapter_info(adapter, from_mut(&mut q).cast()) },
+                NtStatus::INVALID_PARAMETER.raw(),
+                "NodePerfData must reject output size {bad_len:#x}"
+            );
+        }
+        // Valid 0x2C NodePerfData clears [0..0x24] and preserves MaxTransitionLatency [0x24..0x2C].
+        let mut node_buf = [0xa5u8; 0x2c];
+        let latency = 0x1122_3344_5566_7788u64;
+        node_buf[0x24..0x2c].copy_from_slice(&latency.to_le_bytes());
+        let mut q = DxgkArgQueryAdapterInfo {
+            r#type: QueryAdapterInfoType::NodePerfData as u32,
+            _pad0: 0,
+            input_data: null_mut(),
+            input_data_size: 0,
+            _pad1: 0,
+            output_data: node_buf.as_mut_ptr().cast(),
+            output_data_size: 0x2c,
+            flags: 0,
+            h_kmd_process_handle: null_mut(),
+        };
+        assert_eq!(
+            unsafe { dxgk_ddi_query_adapter_info(adapter, from_mut(&mut q).cast()) },
+            0
+        );
+        assert_eq!(
+            u64::from_le_bytes(node_buf[0x24..0x2c].try_into().unwrap()),
+            latency
+        );
+        // AdapterPerfData requires exact 0x35 output size (rejects 0x34 and 0x38).
+        for bad_len in [0x34usize, 0x38] {
+            let mut buf = [0xa5u8; 0x38];
+            let mut q = DxgkArgQueryAdapterInfo {
+                r#type: QueryAdapterInfoType::AdapterPerfData as u32,
+                _pad0: 0,
+                input_data: null_mut(),
+                input_data_size: 0,
+                _pad1: 0,
+                output_data: buf.as_mut_ptr().cast(),
+                output_data_size: bad_len as u32,
+                flags: 0,
+                h_kmd_process_handle: null_mut(),
+            };
+            assert_eq!(
+                unsafe { dxgk_ddi_query_adapter_info(adapter, from_mut(&mut q).cast()) },
+                NtStatus::INVALID_PARAMETER.raw(),
+                "AdapterPerfData must reject output size {bad_len:#x}"
+            );
+        }
+        // Valid 0x35 AdapterPerfData clears all 53 bytes without fabricated power (73) when no live provider.
+        let mut adp_buf = [0xa5u8; 0x35];
+        let mut q = DxgkArgQueryAdapterInfo {
+            r#type: QueryAdapterInfoType::AdapterPerfData as u32,
+            _pad0: 0,
+            input_data: null_mut(),
+            input_data_size: 0,
+            _pad1: 0,
+            output_data: adp_buf.as_mut_ptr().cast(),
+            output_data_size: 0x35,
+            flags: 0,
+            h_kmd_process_handle: null_mut(),
+        };
+        assert_eq!(
+            unsafe { dxgk_ddi_query_adapter_info(adapter, from_mut(&mut q).cast()) },
+            0
+        );
+        assert_eq!(
+            u32::from_le_bytes(adp_buf[0x2c..0x30].try_into().unwrap()),
+            0
+        );
+        assert_eq!(adp_buf[0x34], 0);
     });
 }

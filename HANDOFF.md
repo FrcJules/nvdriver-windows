@@ -4,6 +4,12 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 2026-12-21 07:58 UTC · 744 · P03 NodePerfData/AdapterPerfData exact sizing, latency preservation, and scaling
+
+Work branch based on faf4f89. REA 1067 (`y14_1067.out`) and REA 1068 (`p03_1068.out`) plus red regression in `mission/resume744/red.log`. Implemented `NodePerfData` (`0x2c` exact, preserves `MaxTransitionLatency` `[0x24..0x2c)`) and `AdapterPerfData` (`0x35` exact, removes fabricated `73` power and `14 GHz` memory when no live provider) in `src/nvidia/src/rmapi/mod.rs` and `kernel-wddm/src/dxgk.rs`, and wired `WddmState::sleep_hibernate_gated` into `dxgk_ddi_set_power_state`. Verified Windows `validate_all.ps1` 6/6 (`301` miniport callbacks, `largest_stack: 1000`, `simd_instructions: 0`), host fmt/clippy/workspace, and 301/301 Linux release miniport tests. Signed 621.01 still owns the RTX 5090 and HDMI/MTT clone, System record 54854. Next: merge PR #115 once Greptile approves, open isolated PR for 744, and continue P14 `NotifyAcpiEvent` / P15–P17 power components / A03–A09 sweep.
+
+---
+
 ## 2026-12-21 07:47 UTC · 743 · P06/P07 SetPowerState UID dispatch, sleep/hibernate gate, and internal state map
 
 Work branch based on 7a860bb. REA 1066 (`p06_1066.out`) and red regression in `mission/resume743/red.log`. Implemented `PowerTarget`, `classify_power_transition`, and `apply_power_transition` in `src/nvidia/src/wddm_state.rs`, and wired `dxgk_ddi_set_power_state` in `kernel-wddm/src/dxgk.rs` so `HardwareUid == 0` and child UIDs never mutate adapter `power_state`. Verified Windows `validate_all.ps1` 6/6 (`300` miniport callbacks, `largest_stack: 1000`, `simd_instructions: 0`), host workspace tests, clippy, and 300/300 release miniport tests. Signed 621.01 still owns the RTX 5090 and HDMI/MTT clone, System record 54854. Next: merge PR #115 once Greptile approves, open isolated PR for 743, and continue P08/P09 (`14194c1b0`) / Y14 (`ResetHwEngine`) / A03–A09 sweep.
