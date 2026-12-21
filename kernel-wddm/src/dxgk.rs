@@ -3474,7 +3474,19 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                 NtStatus::SUCCESS.raw()
             }
         }
-        Some(QueryAdapterInfoType::PowerComponentInfo) => NtStatus::INVALID_PARAMETER.raw(),
+        Some(QueryAdapterInfoType::PowerComponentInfo) => {
+            // 621.01 1419555e0: require non-null 0x150-byte output; when the power
+            // component provider is disabled, clear 0x150 bytes and return success
+            // without validating input.
+            if q.output_data.is_null() || q.output_data_size < 0x150 {
+                NtStatus::INVALID_PARAMETER.raw()
+            } else {
+                let out =
+                    unsafe { core::slice::from_raw_parts_mut(q.output_data.cast::<u8>(), 0x150) };
+                out.fill(0);
+                NtStatus::SUCCESS.raw()
+            }
+        }
         Some(QueryAdapterInfoType::HistoryBufferPrecision) => {
             if q.output_data.is_null() || q.output_data_size < 4 {
                 NtStatus::INVALID_PARAMETER.raw()
@@ -7837,14 +7849,18 @@ unsafe extern "system" fn dxgk_ddi_set_stable_power_state(adapter: Pvoid, args: 
 }
 
 unsafe extern "system" fn dxgk_ddi_notify_acpi_event(
-    _adapter: Pvoid,
+    adapter: Pvoid,
     _event_type: u32,
     _event: u32,
     _argument: Pvoid,
     out_flags: *mut u32,
 ) -> NtStatusRaw {
-    // WDK dispmprt.h and 621.01 at 0x14198b924 pass AcpiFlags as
-    // argument five. This driver still requests no ACPI actions.
+    // 621.01 14197b470..9b5: null adapter returns STATUS_INVALID_PARAMETER
+    // and preserves caller out_flags. On success, copies local flags (0) to
+    // non-null out_flags.
+    if adapter.is_null() {
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
     if !out_flags.is_null() {
         unsafe { *out_flags = 0 };
     }

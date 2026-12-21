@@ -7128,3 +7128,61 @@ fn perf_data_queries_require_exact_sizes_and_preserve_node_latency() {
         assert_eq!(adp_buf[0x34], 0);
     });
 }
+
+#[test]
+fn acpi_and_power_component_queries_match_p14_p15_contracts() {
+    // P14: null adapter returns STATUS_INVALID_PARAMETER and preserves caller out_flags.
+    let mut flags = 0x1234_5678u32;
+    assert_eq!(
+        unsafe { dxgk_ddi_notify_acpi_event(null_mut(), 2, 1, null_mut(), &mut flags) },
+        NtStatus::INVALID_PARAMETER.raw()
+    );
+    assert_eq!(flags, 0x1234_5678);
+    with_adapter(|ctx| {
+        let adapter = from_mut(ctx).cast();
+        // Valid adapter succeeds and clears out_flags (optional null out_flags also accepted).
+        assert_eq!(
+            unsafe { dxgk_ddi_notify_acpi_event(adapter, 2, 1, null_mut(), &mut flags) },
+            0
+        );
+        assert_eq!(flags, 0);
+        assert_eq!(
+            unsafe { dxgk_ddi_notify_acpi_event(adapter, 2, 1, null_mut(), null_mut()) },
+            0
+        );
+        // P15 QAI 7 PowerComponentInfo: null/short output rejected; disabled provider clears 0x150 bytes and succeeds even with null input.
+        let mut short_buf = [0xa5u8; 0x14f];
+        let mut q_short = DxgkArgQueryAdapterInfo {
+            r#type: QueryAdapterInfoType::PowerComponentInfo as u32,
+            _pad0: 0,
+            input_data: null_mut(),
+            input_data_size: 0,
+            _pad1: 0,
+            output_data: short_buf.as_mut_ptr().cast(),
+            output_data_size: 0x14f,
+            flags: 0,
+            h_kmd_process_handle: null_mut(),
+        };
+        assert_eq!(
+            unsafe { dxgk_ddi_query_adapter_info(adapter, from_mut(&mut q_short).cast()) },
+            NtStatus::INVALID_PARAMETER.raw()
+        );
+        let mut info_buf = [0xa5u8; 0x150];
+        let mut q_ok = DxgkArgQueryAdapterInfo {
+            r#type: QueryAdapterInfoType::PowerComponentInfo as u32,
+            _pad0: 0,
+            input_data: null_mut(),
+            input_data_size: 0,
+            _pad1: 0,
+            output_data: info_buf.as_mut_ptr().cast(),
+            output_data_size: 0x150,
+            flags: 0,
+            h_kmd_process_handle: null_mut(),
+        };
+        assert_eq!(
+            unsafe { dxgk_ddi_query_adapter_info(adapter, from_mut(&mut q_ok).cast()) },
+            0
+        );
+        assert!(info_buf.iter().all(|&b| b == 0));
+    });
+}

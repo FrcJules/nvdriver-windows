@@ -4,6 +4,12 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 2026-12-21 08:03 UTC · 745 · P14 NotifyAcpiEvent & P15 PowerComponentInfo contracts
+
+Work branch based on 5d4105a. REA 1069 (`p14p15_1069.out`) and red regression in `mission/resume745/red.log`. Updated `dxgk_ddi_notify_acpi_event` (null adapter -> `STATUS_INVALID_PARAMETER`, preserves `out_flags`) and `QueryAdapterInfoType::PowerComponentInfo` (clears `0x150` bytes and returns `STATUS_SUCCESS` when disabled provider) in `kernel-wddm/src/dxgk.rs`. Verified 302/302 Linux release miniport tests and Windows `validate_all.ps1` 6/6 (`largest_stack: 1000`, `simd_instructions: 0`). Signed 621.01 still owns the RTX 5090 and HDMI/MTT clone, System record 54854. Next: open isolated PR for Y05 + P03 + P14 + P15 against `main` (`7745b70`), then continue Priority 1/2 sweep.
+
+---
+
 ## 2026-12-21 07:58 UTC · 744 · P03 NodePerfData/AdapterPerfData exact sizing, latency preservation, and scaling
 
 Work branch based on faf4f89. REA 1067 (`y14_1067.out`) and REA 1068 (`p03_1068.out`) plus red regression in `mission/resume744/red.log`. Implemented `NodePerfData` (`0x2c` exact, preserves `MaxTransitionLatency` `[0x24..0x2c)`) and `AdapterPerfData` (`0x35` exact, removes fabricated `73` power and `14 GHz` memory when no live provider) in `src/nvidia/src/rmapi/mod.rs` and `kernel-wddm/src/dxgk.rs`, and wired `WddmState::sleep_hibernate_gated` into `dxgk_ddi_set_power_state`. Verified Windows `validate_all.ps1` 6/6 (`301` miniport callbacks, `largest_stack: 1000`, `simd_instructions: 0`), host fmt/clippy/workspace, and 301/301 Linux release miniport tests. Signed 621.01 still owns the RTX 5090 and HDMI/MTT clone, System record 54854. Next: merge PR #115 once Greptile approves, open isolated PR for 744, and continue P14 `NotifyAcpiEvent` / P15–P17 power components / A03–A09 sweep.
