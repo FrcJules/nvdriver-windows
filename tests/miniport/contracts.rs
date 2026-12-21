@@ -7186,3 +7186,65 @@ fn acpi_and_power_component_queries_match_p14_p15_contracts() {
         assert!(info_buf.iter().all(|&b| b == 0));
     });
 }
+
+#[test]
+fn power_component_callbacks_translate_disabled_status_and_preserve_bytes_returned() {
+    let guid = [0x11u8; 16];
+    let mut bytes_returned = 0x5555usize;
+    assert_eq!(
+        unsafe { dxgk_ddi_set_power_component_f_state(null_mut(), 0, 0) },
+        NtStatus::INVALID_PARAMETER.raw()
+    );
+    assert_eq!(
+        unsafe {
+            dxgk_ddi_power_runtime_control_request(
+                null_mut(),
+                &guid,
+                null_mut(),
+                0,
+                null_mut(),
+                0,
+                &mut bytes_returned,
+            )
+        },
+        NtStatus::INVALID_PARAMETER.raw()
+    );
+    assert_eq!(bytes_returned, 0x5555);
+    with_adapter(|ctx| {
+        let adapter = from_mut(ctx).cast();
+        // Disabled power-component provider translates 0xC000_00BB -> 0xC000_000D.
+        assert_eq!(
+            unsafe { dxgk_ddi_set_power_component_f_state(adapter, 0, 0) },
+            NtStatus::INVALID_PARAMETER.raw()
+        );
+        assert_eq!(
+            unsafe {
+                dxgk_ddi_power_runtime_control_request(
+                    adapter,
+                    core::ptr::null(),
+                    null_mut(),
+                    0,
+                    null_mut(),
+                    0,
+                    &mut bytes_returned,
+                )
+            },
+            NtStatus::INVALID_PARAMETER.raw()
+        );
+        assert_eq!(
+            unsafe {
+                dxgk_ddi_power_runtime_control_request(
+                    adapter,
+                    &guid,
+                    null_mut(),
+                    0,
+                    null_mut(),
+                    0,
+                    &mut bytes_returned,
+                )
+            },
+            NtStatus::INVALID_PARAMETER.raw()
+        );
+        assert_eq!(bytes_returned, 0x5555);
+    });
+}

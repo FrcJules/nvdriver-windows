@@ -1318,6 +1318,89 @@ pub enum PowerTarget {
     },
 }
 
+/// 621.01 P16 (`140e49070 -> 140e2ea70`) and P17 (`14197b9c0 -> 1418afd00`)
+/// power-component runtime dispatch contracts.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PowerComponentRuntime {
+    pub capability_enabled: bool,
+    pub manager_present: bool,
+    pub component_count: u32,
+}
+
+impl PowerComponentRuntime {
+    pub const STATUS_INVALID_PARAMETER: u32 = 0xC000_000D;
+    pub const STATUS_INSUFFICIENT_RESOURCES: u32 = 0xC000_009A;
+    pub const STATUS_NOT_SUPPORTED: u32 = 0xC000_00BB;
+
+    /// Outer wrapper status translation (`140e4918c`, `14197bb42`):
+    /// maps `STATUS_NOT_SUPPORTED` (`0xC000_00BB`) to `STATUS_INVALID_PARAMETER`
+    /// (`0xC000_000D`), passing all other statuses through unchanged.
+    pub const fn translate_wrapper_status(status: u32) -> u32 {
+        if status == Self::STATUS_NOT_SUPPORTED {
+            Self::STATUS_INVALID_PARAMETER
+        } else {
+            status
+        }
+    }
+
+    /// P16 worker (`140e2ea70`) + wrapper (`140e49070`):
+    /// truncates `component_index` to `u16`, rejects `u16 >= component_count`
+    /// and signed `(f_state as i32) >= 2`, and translates disabled capability
+    /// (`0xC000_00BB`) to `0xC000_000D`.
+    pub fn set_f_state(
+        self,
+        adapter_present: bool,
+        component_index: u32,
+        f_state: u32,
+        mut apply: impl FnMut(u16, u32),
+    ) -> u32 {
+        if !adapter_present {
+            return Self::STATUS_INVALID_PARAMETER;
+        }
+        let raw = if !self.capability_enabled {
+            Self::STATUS_NOT_SUPPORTED
+        } else if !self.manager_present {
+            Self::STATUS_INVALID_PARAMETER
+        } else {
+            let idx = component_index as u16;
+            if u32::from(idx) >= self.component_count || (f_state as i32) >= 2 {
+                Self::STATUS_INVALID_PARAMETER
+            } else {
+                apply(idx, f_state);
+                0
+            }
+        };
+        Self::translate_wrapper_status(raw)
+    }
+
+    /// P17 worker (`1418afd00`) + wrapper (`14197b9c0`):
+    /// null adapter/GUID -> `0xC000_000D`, disabled capability -> `0xC000_000D`,
+    /// missing manager -> `0xC000_009A` (passed through unchanged), unknown GUID
+    /// -> `0` (`STATUS_SUCCESS`) without dispatch.
+    pub fn control_request(
+        self,
+        adapter_present: bool,
+        guid: Option<[u8; 16]>,
+        mut dispatch: impl FnMut([u8; 16]),
+    ) -> u32 {
+        let Some(guid) = guid else {
+            return Self::STATUS_INVALID_PARAMETER;
+        };
+        if !adapter_present {
+            return Self::STATUS_INVALID_PARAMETER;
+        }
+        let raw = if !self.capability_enabled {
+            Self::STATUS_NOT_SUPPORTED
+        } else if !self.manager_present {
+            Self::STATUS_INSUFFICIENT_RESOURCES
+        } else {
+            dispatch(guid);
+            0
+        };
+        Self::translate_wrapper_status(raw)
+    }
+}
+
 /// Core WDDM miniport state machine owned per adapter.
 pub struct WddmState {
     next_device_handle: u32,
@@ -3732,5 +3815,75 @@ mod tests {
                 (dev, expected_internal)
             );
         }
+    }
+
+    #[test]
+    fn power_component_runtime_matches_p16_p17_guards_and_translation() {
+        let disabled = PowerComponentRuntime::default();
+        assert_eq!(
+            disabled.set_f_state(false, 0, 0, |_, _| panic!()),
+            PowerComponentRuntime::STATUS_INVALID_PARAMETER
+        );
+        // Disabled capability translates 0xC000_00BB -> 0xC000_000D.
+        assert_eq!(
+            disabled.set_f_state(true, 0, 0, |_, _| panic!()),
+            PowerComponentRuntime::STATUS_INVALID_PARAMETER
+        );
+        assert_eq!(
+            disabled.control_request(true, Some([1; 16]), |_| panic!()),
+            PowerComponentRuntime::STATUS_INVALID_PARAMETER
+        );
+
+        let no_mgr = PowerComponentRuntime {
+            capability_enabled: true,
+            manager_present: false,
+            component_count: 2,
+        };
+        assert_eq!(
+            no_mgr.set_f_state(true, 0, 0, |_, _| panic!()),
+            PowerComponentRuntime::STATUS_INVALID_PARAMETER
+        );
+        // P17 missing manager preserves 0xC000_009A unchanged.
+        assert_eq!(
+            no_mgr.control_request(true, Some([2; 16]), |_| panic!()),
+            PowerComponentRuntime::STATUS_INSUFFICIENT_RESOURCES
+        );
+        assert_eq!(
+            no_mgr.control_request(true, None, |_| panic!()),
+            PowerComponentRuntime::STATUS_INVALID_PARAMETER
+        );
+
+        let enabled = PowerComponentRuntime {
+            capability_enabled: true,
+            manager_present: true,
+            component_count: 2,
+        };
+        // Component index truncated to u16 (0x0001_0001 -> 1 < 2 succeeds).
+        let mut applied = None;
+        assert_eq!(
+            enabled.set_f_state(true, 0x0001_0001, 1, |idx, f| applied = Some((idx, f))),
+            0
+        );
+        assert_eq!(applied, Some((1, 1)));
+        // Signed F-state >= 2 rejected; negative signed passes (< 2).
+        assert_eq!(
+            enabled.set_f_state(true, 0, 2, |_, _| panic!()),
+            PowerComponentRuntime::STATUS_INVALID_PARAMETER
+        );
+        assert_eq!(
+            enabled.set_f_state(true, 0, u32::MAX, |idx, f| applied = Some((idx, f))),
+            0
+        );
+        assert_eq!(applied, Some((0, u32::MAX)));
+        assert_eq!(
+            enabled.set_f_state(true, 2, 0, |_, _| panic!()),
+            PowerComponentRuntime::STATUS_INVALID_PARAMETER
+        );
+        let mut seen_guid = None;
+        assert_eq!(
+            enabled.control_request(true, Some([0xaa; 16]), |g| seen_guid = Some(g)),
+            0
+        );
+        assert_eq!(seen_guid, Some([0xaa; 16]));
     }
 }

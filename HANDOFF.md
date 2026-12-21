@@ -4,6 +4,12 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 2026-12-21 08:12 UTC · 747 · P16 SetPowerComponentFState & P17 PowerRuntimeControlRequest
+
+Work branch based on 5079a0b. REA 1071 (`p16p17_1071.out`). Implemented `PowerComponentRuntime` in `src/nvidia/src/wddm_state.rs` and registered `dxgk_ddi_set_power_component_f_state` (`+0x238`) and `dxgk_ddi_power_runtime_control_request` (`+0x280`) in `kernel-wddm/src/dxgk.rs`. Verified host fmt/clippy/workspace, 303/303 Linux release miniport tests, and Windows `validate_all.ps1` 6/6 (`largest_stack: 1000`, `simd_instructions: 0`). PRs #111, #113, #114, #116 merged to `main` (`03027b7`). Signed 621.01 still owns the RTX 5090 and HDMI/MTT clone, System record 54854. Next: open isolated PR #117 (`fix/746-a34-p16-p17`) against `main` (`03027b7`) and continue Priority 1/2 sweep.
+
+---
+
 ## 2026-12-21 08:07 UTC · 746 · UMDRIVERPRIVATE A34 WideMemoryFields (+cdd0/+cdd8/+cde0, +b988/+b990)
 
 Work branch based on 576b157. REA 1070 (`a34_1070.out`). Added `WideMemoryFields` in `src/nvidia/src/rmapi/mod.rs` matching `1419563a0..3e2` and `141956da8..feb` (`cap36` gate, `align_up(floor(Q * 20 / 100), 1 MiB)`, unaligned `< cap` retention, unconditional 64-bit stores). Verified host fmt/clippy/workspace, 302/302 release miniport tests, and Windows `validate_all.ps1` 6/6. Signed 621.01 still owns the RTX 5090 and HDMI/MTT clone, System record 54854. Next: merge PR #116 once Greptile approves, and continue Priority 1/2 sweep.
