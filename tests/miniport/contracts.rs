@@ -7253,3 +7253,39 @@ fn power_component_callbacks_translate_disabled_status_and_preserve_bytes_return
         0
     );
 }
+
+#[test]
+fn umdriver_private_publishes_live_vram_and_cpu_aperture_wide_fields() {
+    with_adapter(|ctx| {
+        ctx.rm_server.set_vram_total(0x0000_0007_f000_0000);
+        assert_eq!(
+            ctx.wddm_state.map_cpu_host_aperture(1, 0, 256),
+            nv_win_abi::NvStatus::OK
+        );
+        let adapter = from_mut(ctx).cast();
+        let mut buf = std::vec![0u8; nv_win_abi::wddm::UMDRIVERPRIVATE_SIZE_621];
+        let mut q = DxgkArgQueryAdapterInfo {
+            r#type: QueryAdapterInfoType::UmDriverPrivate as u32,
+            _pad0: 0,
+            input_data: null_mut(),
+            input_data_size: 0,
+            _pad1: 0,
+            output_data: buf.as_mut_ptr().cast(),
+            output_data_size: buf.len() as u32,
+            flags: 0,
+            h_kmd_process_handle: null_mut(),
+        };
+        assert_eq!(
+            unsafe { dxgk_ddi_query_adapter_info(adapter, from_mut(&mut q).cast()) },
+            0
+        );
+        assert_eq!(
+            u64::from_le_bytes(buf[0xcdd0..0xcdd8].try_into().unwrap()),
+            0x0000_0007_f000_0000
+        );
+        assert_eq!(
+            u64::from_le_bytes(buf[0xcdd8..0xcde0].try_into().unwrap()),
+            256 * 4096
+        );
+    });
+}

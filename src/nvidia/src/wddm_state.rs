@@ -2463,6 +2463,17 @@ impl WddmState {
         Ok(0)
     }
 
+    /// Total mapped CPU host aperture bytes across active mappings (`+0xd010`, B401).
+    pub fn cpu_aperture_mapped_bytes(&self) -> u64 {
+        let mut total = 0u64;
+        for m in &self.host_aperture_maps {
+            if m.in_use {
+                total = total.saturating_add(m.page_count.saturating_mul(4096));
+            }
+        }
+        total
+    }
+
     /// Tracks a CPU aperture range. Hardware page programming is still outstanding.
     #[inline(never)]
     pub fn map_cpu_host_aperture(

@@ -141,6 +141,7 @@ pub struct RmServer {
     clocks: Option<ClockTelemetry>,
     wide_memory: Option<WideMemoryFields>,
     base_private: Option<BasePrivateFields>,
+    process_policy: Option<ProcessPolicy>,
     clients: [RmClient; MAX_CLIENTS],
     objects: [RmObjectEntry; MAX_OBJECTS],
     heap_owners: [Option<memory::objects::Owner>; MAX_OBJECTS],
@@ -175,6 +176,7 @@ impl RmServer {
             clocks: None,
             wide_memory: None,
             base_private: None,
+            process_policy: None,
             clients: [RmClient::EMPTY; MAX_CLIENTS],
             objects: [RmObjectEntry::empty(); MAX_OBJECTS],
             heap_owners: [const { None }; MAX_OBJECTS],
@@ -197,6 +199,7 @@ impl RmServer {
         self.clocks = None;
         self.wide_memory = None;
         self.base_private = None;
+        self.process_policy = None;
     }
 
     /// Set once for the lifetime of a kernel owner, outside control dispatch.
@@ -323,6 +326,9 @@ impl RmServer {
         if let Some(base_private) = self.base_private {
             base_private.write(out);
         }
+        if let Some(process_policy) = self.process_policy {
+            process_policy.write(out);
+        }
         Ok(())
     }
 
@@ -350,6 +356,14 @@ impl RmServer {
         self.base_private
     }
 
+    pub fn set_process_policy(&mut self, process_policy: Option<ProcessPolicy>) {
+        self.process_policy = process_policy;
+    }
+
+    pub fn process_policy(&self) -> Option<ProcessPolicy> {
+        self.process_policy
+    }
+
     pub fn set_cpu_info(&mut self, cpu: cpu::CpuInfo) {
         self.cpu = cpu;
     }
@@ -367,6 +381,10 @@ impl RmServer {
         if bytes != 0 {
             self.vram_total = bytes;
         }
+    }
+
+    pub const fn vram_total(&self) -> u64 {
+        self.vram_total
     }
 
     fn has_client(&self, h_client: u32) -> bool {
@@ -2703,6 +2721,94 @@ impl PreNodePair {
             out[0x731f..0x7323].copy_from_slice(&lo.to_le_bytes());
             out[0x7323..0x7327].copy_from_slice(&hi.to_le_bytes());
         }
+    }
+}
+
+/// 621.01 UMDRIVERPRIVATE A20 (`141975c6c..ca5`):
+/// reads registry key `EnableGR1374` (`14195a0e0`), defaulting to `0` on negative status,
+/// and updates bit 0 of `u32[reply + 0x7d47]` (`process_table + 0xd8`) while preserving bits `1..=31`.
+/// When `has_process_owner` (`adapter + 0x930 != 0`) is false, leaves `reply + 0x7d47` untouched.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ProcessPolicy {
+    pub has_process_owner: bool,
+    pub query_status: i32,
+    pub enable_gr1374_raw: u32,
+}
+
+impl ProcessPolicy {
+    pub const OFFSET: usize = 0x7d47;
+
+    pub fn write(self, out: &mut [u8]) {
+        if out.len() < UMDRIVERPRIVATE_SIZE_621 || !self.has_process_owner {
+            return;
+        }
+        let effective = if self.query_status >= 0 {
+            self.enable_gr1374_raw
+        } else {
+            0
+        };
+        let cur = u32::from_le_bytes([
+            out[Self::OFFSET],
+            out[Self::OFFSET + 1],
+            out[Self::OFFSET + 2],
+            out[Self::OFFSET + 3],
+        ]);
+        let next = (cur & !1) | u32::from(effective != 0);
+        out[Self::OFFSET..Self::OFFSET + 4].copy_from_slice(&next.to_le_bytes());
+    }
+}
+
+/// 621.01 UMDRIVERPRIVATE A21/A22 (`1419579e7..ad0`) display source & record enumeration:
+/// - Skips all callbacks when `display_present` is false.
+/// - Invokes `enumerate_sources(&mut out[0x9e4b..0xadcf])`, reads count at `+0xadcb`, clamps to `0..=16`.
+/// - For each `i in 0..count.min(16)`, copies key `u32[+0x9e5b + i * 0xf8]` into
+///   `u32[+0x7d4b + i * 0x210]` and invokes `expand_record(i, &mut out[+0x7d4b + i * 0x210..+0x210])`,
+///   continuing across partial failures.
+/// - Unconditionally invokes `finalize(&mut out[0xaddb..])` even when `count == 0`.
+pub struct DisplayPrivateEnumeration;
+
+impl DisplayPrivateEnumeration {
+    pub const MAX_RECORDS: usize = 16;
+    pub const DEST_BASE: usize = 0x7d4b;
+    pub const DEST_STRIDE: usize = 0x210;
+    pub const SRC_BASE: usize = 0x9e4b;
+    pub const SRC_KEY_BASE: usize = 0x9e5b;
+    pub const SRC_STRIDE: usize = 0xf8;
+    pub const COUNT_OFFSET: usize = 0xadcb;
+    pub const FINAL_OFFSET: usize = 0xaddb;
+
+    pub fn run(
+        display_present: bool,
+        out: &mut [u8],
+        mut enumerate_sources: impl FnMut(&mut [u8]) -> bool,
+        mut expand_record: impl FnMut(usize, &mut [u8]) -> bool,
+        mut finalize: impl FnMut(&mut [u8]),
+    ) -> usize {
+        if out.len() < UMDRIVERPRIVATE_SIZE_621 || !display_present {
+            return 0;
+        }
+        let _ = enumerate_sources(&mut out[Self::SRC_BASE..Self::COUNT_OFFSET + 4]);
+        let raw_count = u32::from_le_bytes([
+            out[Self::COUNT_OFFSET],
+            out[Self::COUNT_OFFSET + 1],
+            out[Self::COUNT_OFFSET + 2],
+            out[Self::COUNT_OFFSET + 3],
+        ]) as usize;
+        let count = raw_count.min(Self::MAX_RECORDS);
+        for i in 0..count {
+            let key_off = Self::SRC_KEY_BASE + i * Self::SRC_STRIDE;
+            let dst_off = Self::DEST_BASE + i * Self::DEST_STRIDE;
+            let key = [
+                out[key_off],
+                out[key_off + 1],
+                out[key_off + 2],
+                out[key_off + 3],
+            ];
+            out[dst_off..dst_off + 4].copy_from_slice(&key);
+            let _ = expand_record(i, &mut out[dst_off..dst_off + Self::DEST_STRIDE]);
+        }
+        finalize(&mut out[Self::FINAL_OFFSET..]);
+        count
     }
 }
 
@@ -5866,6 +5972,121 @@ mod tests {
 
         srv.init_zeroed();
         assert!(srv.base_private().is_none());
+    }
+
+    #[test]
+    fn process_policy_and_display_enumeration_match_a20_a21_a22_contracts() {
+        // A20: preserves bits 1..31, defaults to 0 on negative status, skips when owner absent.
+        let mut out = vec![0u8; UMDRIVERPRIVATE_SIZE_621];
+        out[ProcessPolicy::OFFSET..ProcessPolicy::OFFSET + 4]
+            .copy_from_slice(&0xaaaa_aaa0u32.to_le_bytes());
+        ProcessPolicy {
+            has_process_owner: false,
+            query_status: 0,
+            enable_gr1374_raw: 1,
+        }
+        .write(&mut out);
+        assert_eq!(
+            out[ProcessPolicy::OFFSET..ProcessPolicy::OFFSET + 4],
+            0xaaaa_aaa0u32.to_le_bytes()
+        );
+        ProcessPolicy {
+            has_process_owner: true,
+            query_status: 0,
+            enable_gr1374_raw: 5,
+        }
+        .write(&mut out);
+        assert_eq!(
+            out[ProcessPolicy::OFFSET..ProcessPolicy::OFFSET + 4],
+            0xaaaa_aaa1u32.to_le_bytes()
+        );
+        ProcessPolicy {
+            has_process_owner: true,
+            query_status: -1,
+            enable_gr1374_raw: 1,
+        }
+        .write(&mut out);
+        assert_eq!(
+            out[ProcessPolicy::OFFSET..ProcessPolicy::OFFSET + 4],
+            0xaaaa_aaa0u32.to_le_bytes()
+        );
+
+        // RmServer wiring for A20.
+        let mut srv = std::boxed::Box::new(RmServer::new());
+        srv.set_process_policy(Some(ProcessPolicy {
+            has_process_owner: true,
+            query_status: 0,
+            enable_gr1374_raw: 1,
+        }));
+        srv.write_private(None, 1, &mut out).unwrap();
+        assert_eq!(out[ProcessPolicy::OFFSET] & 1, 1);
+        srv.init_zeroed();
+        assert!(srv.process_policy().is_none());
+
+        // A21/A22: null display skips all callbacks.
+        assert_eq!(
+            DisplayPrivateEnumeration::run(
+                false,
+                &mut out,
+                |_| panic!(),
+                |_, _| panic!(),
+                |_| panic!()
+            ),
+            0
+        );
+        // Zero count still invokes finalize at +0xaddb.
+        let mut finalized = false;
+        assert_eq!(
+            DisplayPrivateEnumeration::run(
+                true,
+                &mut out,
+                |src| {
+                    let c_off = DisplayPrivateEnumeration::COUNT_OFFSET
+                        - DisplayPrivateEnumeration::SRC_BASE;
+                    src[c_off..c_off + 4].copy_from_slice(&0u32.to_le_bytes());
+                    true
+                },
+                |_, _| panic!(),
+                |tail| {
+                    tail[0] = 0x77;
+                    finalized = true;
+                }
+            ),
+            0
+        );
+        assert!(finalized);
+        assert_eq!(out[DisplayPrivateEnumeration::FINAL_OFFSET], 0x77);
+
+        // Count > 16 clamps to 16; partial failure on record 1 continues to record 2..15.
+        let mut expanded = 0usize;
+        let count = DisplayPrivateEnumeration::run(
+            true,
+            &mut out,
+            |src| {
+                for i in 0..16usize {
+                    let k = 0x10 + i * DisplayPrivateEnumeration::SRC_STRIDE;
+                    src[k..k + 4].copy_from_slice(&(0x100u32 + i as u32).to_le_bytes());
+                }
+                let c_off =
+                    DisplayPrivateEnumeration::COUNT_OFFSET - DisplayPrivateEnumeration::SRC_BASE;
+                src[c_off..c_off + 4].copy_from_slice(&20u32.to_le_bytes());
+                true
+            },
+            |i, rec| {
+                expanded += 1;
+                let key = u32::from_le_bytes([rec[0], rec[1], rec[2], rec[3]]);
+                assert_eq!(key, 0x100 + i as u32);
+                rec[4] = i as u8;
+                i != 1 // fail record 1, must still expand 2..15
+            },
+            |_| {},
+        );
+        assert_eq!(count, 16);
+        assert_eq!(expanded, 16);
+        assert_eq!(
+            out[DisplayPrivateEnumeration::DEST_BASE + 15 * 0x210 + 4],
+            15
+        );
     }
 }
 

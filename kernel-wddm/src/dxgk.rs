@@ -3273,6 +3273,20 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                         if out.len() >= 0xccb4 && ctx.adapter_luid != 0 {
                             out[0xccac..0xccb4].copy_from_slice(&ctx.adapter_luid.to_le_bytes());
                         }
+                        if out.len() == UMDRIVERPRIVATE_SIZE_621
+                            && ctx.rm_server.wide_memory().is_none()
+                        {
+                            nv_win_core::rmapi::WideMemoryFields {
+                                cap36: false,
+                                p_flag: false,
+                                q_val: ctx.rm_server.system_memory_bytes,
+                                field_4650: ctx.rm_server.vram_total(),
+                                segment_v230: ctx.rm_server.vram_total(),
+                                field_d010: ctx.wddm_state.cpu_aperture_mapped_bytes(),
+                                field_3c88: 0,
+                            }
+                            .write(out);
+                        }
                         NtStatus::SUCCESS.raw()
                     }
                     Err(nv_err) => NtStatus::from_nv_status(nv_err).raw(),

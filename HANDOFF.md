@@ -4,6 +4,12 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 2026-12-21 08:30 UTC · 750 · UMDRIVERPRIVATE A20 ProcessPolicy, A21/A22 DisplayPrivateEnumeration & live A34 wiring
+
+Work branch based on 3622be1. Static disassembly (`sync2472_1075.txt`, `a21a22_1076.txt`) on 621.01. Implemented `ProcessPolicy` (A20 `EnableGR1374` at `+0x7d47` bit 0 preserving bits `1..=31`) and `DisplayPrivateEnumeration` (A21/A22 `1419579e7..ad0`) in `src/nvidia/src/rmapi/mod.rs`, wired live `vram_total()` and `WddmState::cpu_aperture_mapped_bytes()` into `UmDriverPrivate` in `kernel-wddm/src/dxgk.rs`, and added miniport test `umdriver_private_publishes_live_vram_and_cpu_aperture_wide_fields`. Signed 621.01 still owns the RTX 5090 and HDMI/MTT clone, System record 54854. Next: merge PR #117 once Greptile approves, open isolated PR for 748–750, and continue 2472 timeout closure & remaining parity groups.
+
+---
+
 ## 2026-12-21 08:26 UTC · 749 · P08/P09 AdapterPowerMachine & UMDRIVERPRIVATE A03/A06/A07 BasePrivateFields
 
 Work branch based on 6f9d3e3. Static disassembly (`a03a04_1073.txt`, `p08p09_1074.txt`) on 621.01 (`3f8d33495cabeb2fa11ebdcf0b12705e9ccfb4e53005324bcd86e9dea8ba2ab4`). Implemented `AdapterPowerMachine` (`14194c1b0`, `140dfaff0`, `140dfafb0` commit-before-vs-after lower-op ordering and `+0xc2c` bit 3 latch) in `src/nvidia/src/wddm_state.rs` wired into `WddmState::apply_power_transition`, and `BasePrivateFields` (A03 `+0x1824` split and A06/A07 bitfield merges preserving untouched bits) in `src/nvidia/src/rmapi/mod.rs` wired into `RmServer::write_private_with_runlist`. Signed 621.01 still owns the RTX 5090 and HDMI/MTT clone, System record 54854. Next: merge PR #117 once Greptile approves, open isolated PR for 748+749, and investigate 2472 timeout offline closure & remaining A10/A11/A15–A17/A20–A23 groups.
