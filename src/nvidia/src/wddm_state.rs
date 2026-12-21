@@ -7,6 +7,7 @@
 pub mod allocation;
 pub mod context;
 pub mod directory;
+pub mod present;
 pub mod publication;
 
 use crate::channels::{GpEntry, HostFormat};
@@ -2027,6 +2028,17 @@ impl WddmState {
             submissions: 0,
         };
         Ok(handle)
+    }
+
+    /// Queue and parent are looked up under the same adapter lock. Reusing
+    /// the parent's slot does not make the old queue a child of its replacement.
+    pub fn hw_queue_context(&self, queue: u32) -> Option<u32> {
+        let owner = self
+            .hw_queues
+            .iter()
+            .find(|q| q.in_use && q.handle == queue)?
+            .context_handle;
+        self.context_policy(owner).map(|_| owner)
     }
 
     /// Destroys a WDDM 2.4 Hardware Queue (`DxgkDdiDestroyHwQueue`).

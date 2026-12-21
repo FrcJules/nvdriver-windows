@@ -6002,3 +6002,273 @@ fn flush_tlb_falls_back_to_global_invalidate_and_handles_unbound_system_root() {
         assert_eq!(page2.0[0], 0xdddddddd);
     });
 }
+
+const PRESENT_INVALID_HANDLE: i32 = 0xc000_0008_u32 as i32;
+
+// Use independent x64 WDK offsets for both callback entry points. Preserving
+// the caller's block includes DMA and patch cursors and MultipassOffset.
+fn present_case(owner: Pvoid, list: Pvoid, flags: u32, queue: bool, data: &[u8]) -> i32 {
+    let mut p = [0u64; 0xa8 / 8];
+    p[0x20 / 8] = list as u64;
+    p[0x28 / 8] = 0x4000;
+    p[0x30 / 8] = 0x0000_0003_0000_0020;
+    p[0x68 / 8] = (u64::from(flags) << 32) | 1;
+    p[0x98 / 8] = data.len() as u64;
+    p[0xa0 / 8] = data.as_ptr() as u64;
+    let before = p;
+    let arg = p.as_mut_ptr().cast();
+    let status = unsafe {
+        if queue {
+            dxgk_ddi_present_to_hw_queue(owner, arg)
+        } else {
+            dxgk_ddi_present(owner, arg)
+        }
+    };
+    assert_eq!(p, before);
+    status
+}
+
+#[test]
+fn present_contextless_rejects_copy_before_list_and_finds_first_enabled_plane() {
+    assert_eq!(
+        unsafe { dxgk_ddi_present(null_mut(), null_mut()) },
+        PRESENT_INVALID_HANDLE
+    );
+    for f in [1, 2, 3, 5, 6, 0x1001, 0x2002] {
+        assert_eq!(
+            present_case(null_mut(), null_mut(), f, false, &[]),
+            PRESENT_INVALID_HANDLE
+        );
+    }
+    let mut records = [[0u64; 4]; 3];
+    let list = records.as_mut_ptr().cast();
+    assert_eq!(
+        present_case(null_mut(), list, 4, false, &[]),
+        PRESENT_INVALID_HANDLE
+    );
+    assert_eq!(
+        present_case(null_mut(), null_mut(), 0x1004, false, &[]),
+        PRESENT_INVALID_HANDLE
+    );
+    let mut info = [0u64; 2];
+    let overlay = info.as_mut_ptr().cast();
+    assert_eq!(present_case(null_mut(), overlay, 0x1004, false, &[]), 0);
+    info[0] = 3 << 32;
+    info[1] = list as u64;
+    let overlay = info.as_mut_ptr().cast();
+    assert_eq!(present_case(null_mut(), overlay, 0x1004, false, &[]), 0);
+    records[1][0] = 2 << 32;
+    info[1] = records.as_mut_ptr() as u64;
+    let overlay = info.as_mut_ptr().cast();
+    assert_eq!(
+        present_case(null_mut(), overlay, 0x1004, false, &[]),
+        PRESENT_INVALID_HANDLE
+    );
+}
+
+#[test]
+fn present_contextless_uses_opening_and_does_not_skip_invalid_enabled_plane() {
+    with_adapter(|ctx| {
+        ctx.access.bind();
+        let d = create_owner_device(from_mut(ctx).cast(), null_mut(), 0).unwrap();
+        let a = registered_surface(ctx, &mut private_allocation([1; 3]));
+        resolve_to(ctx, a, 0);
+        let mut p = [[0; 0x24a]; 1];
+        let mut items = open_items(&mut p);
+        assert_eq!(try_open(d, &mut items, 0, 0), 0);
+        let h = items[0].h_device_specific_allocation;
+        for idx in 0..3 {
+            let mut records = [[0u64; 4]; 3];
+            records[idx][0] = h as u64;
+            let list = records.as_mut_ptr().cast();
+            assert_eq!(present_case(null_mut(), list, 4, false, &[]), 0);
+        }
+        let mut planes = [[0u64; 4]; 2];
+        planes[1][0] = 2 << 32;
+        planes[1][1] = h as u64;
+        let mut info = [2u64 << 32, planes.as_mut_ptr() as u64];
+        let overlay = info.as_mut_ptr().cast();
+        assert_eq!(present_case(null_mut(), overlay, 0x1004, false, &[]), 0);
+        planes[0][0] = 1 << 32;
+        info[1] = planes.as_mut_ptr() as u64;
+        let overlay = info.as_mut_ptr().cast();
+        assert_eq!(
+            present_case(null_mut(), overlay, 0x1004, false, &[]),
+            PRESENT_INVALID_HANDLE
+        );
+        try_close(d, &[h]);
+        unsafe { release_allocation_record(ctx, a) };
+        assert_eq!(unsafe { dxgk_ddi_destroy_device(d) }, 0);
+        assert_eq!(crate::host::pool_balance(), 0);
+    });
+}
+
+#[test]
+fn present_queue_uses_its_own_live_context_without_contextless_fallback() {
+    assert_eq!(
+        present_case(null_mut(), null_mut(), 1, true, &[]),
+        PRESENT_INVALID_HANDLE
+    );
+    with_adapter(|ctx| {
+        ctx.access.bind();
+        let mut c = context(ctx);
+        let device = ctx.wddm_state.create_device(0).unwrap();
+        c.handle = ctx.wddm_state.create_context(device, 0, 1).unwrap();
+        let mut a: DxgkArgCreateHwQueue = unsafe { core::mem::zeroed() };
+        assert_eq!(
+            unsafe { dxgk_ddi_create_hw_queue(from_mut(&mut c).cast(), &mut a) },
+            0
+        );
+        let q = a.h_hw_queue;
+        assert_eq!(present_case(q, null_mut(), 1, true, &[0]), 0);
+        assert_eq!(
+            ctx.wddm_state.destroy_context(c.handle),
+            nv_win_abi::NvStatus::OK
+        );
+        let _other = ctx.wddm_state.create_context(device, 0, 1).unwrap();
+        assert_eq!(
+            present_case(q, null_mut(), 4, true, &[]),
+            PRESENT_INVALID_HANDLE
+        );
+        assert_eq!(unsafe { dxgk_ddi_destroy_hw_queue(q) }, 0);
+        assert_eq!(crate::host::pool_balance(), 0);
+    });
+}
+
+#[test]
+fn present_software_rejects_invalid_private_header_only_when_running() {
+    with_adapter(|ctx| {
+        let mut c = context(ctx);
+        let d = create_owner_device_for_present(ctx, &mut c);
+        let owner = from_mut(&mut c).cast();
+        let mut records = [[0u64; 4]; 3];
+        let list = records.as_mut_ptr().cast();
+        let mut data = [0u8; 0xc7];
+        data[..4].copy_from_slice(&0x4e56_4441u32.to_le_bytes());
+        data[6] = 1;
+        data[8] = 0xc7;
+        data[12] = 1;
+        for n in [1, 15, 16, 0xc6] {
+            assert_eq!(
+                present_case(owner, list, 1, false, &data[..n]),
+                NtStatus::ILLEGAL_INSTRUCTION.raw()
+            );
+        }
+        for index in [0, 6, 7, 8, 11, 12] {
+            data[index] ^= 1;
+            assert_eq!(
+                present_case(owner, list, 1, false, &data),
+                NtStatus::ILLEGAL_INSTRUCTION.raw()
+            );
+            data[index] ^= 1;
+        }
+        ctx.access.unbind();
+        assert_eq!(present_case(owner, list, 1, false, &[0]), 0);
+        assert_eq!(
+            ctx.wddm_state.destroy_context(c.handle),
+            nv_win_abi::NvStatus::OK
+        );
+        assert_eq!(unsafe { dxgk_ddi_destroy_device(d) }, 0);
+    });
+}
+
+fn create_owner_device_for_present(
+    ctx: &mut WddmAdapterContext,
+    c: &mut WddmContextWrapper,
+) -> Pvoid {
+    ctx.access.bind();
+    let d = create_owner_device(from_mut(ctx).cast(), null_mut(), 0).unwrap();
+    c.device = d as usize;
+    let handle = unsafe { (*d.cast::<WddmDeviceWrapper>()).handle };
+    c.handle = ctx.wddm_state.create_context(handle, 0, 1).unwrap();
+    d
+}
+
+#[test]
+fn present_software_copy_without_engine_never_claims_dma() {
+    with_adapter(|ctx| {
+        let mut c = context(ctx);
+        let d = create_owner_device_for_present(ctx, &mut c);
+        let owner = from_mut(&mut c).cast();
+        let mut records = [[0u64; 4]; 3];
+        let list = records.as_mut_ptr().cast();
+        for flags in [0, 3, 5, 6, 7, 0x2001, 0x2002] {
+            assert_eq!(
+                present_case(owner, list, flags, false, &[]),
+                NtStatus::ILLEGAL_INSTRUCTION.raw()
+            );
+        }
+        for flags in [1, 2, 0x41, 0x81] {
+            assert_eq!(
+                present_case(owner, list, flags, false, &[]),
+                NtStatus::INSUFFICIENT_RESOURCES.raw()
+            );
+        }
+        for flags in [4, 0x2000, 0x2004] {
+            assert_eq!(present_case(owner, list, flags, false, &[]), 0);
+        }
+        assert_eq!(
+            ctx.wddm_state.destroy_context(c.handle),
+            nv_win_abi::NvStatus::OK
+        );
+        assert_eq!(unsafe { dxgk_ddi_destroy_device(d) }, 0);
+    });
+}
+
+#[test]
+fn present_software_checks_only_the_selected_allocation_masks() {
+    with_adapter(|ctx| {
+        let mut c = context(ctx);
+        let d = create_owner_device_for_present(ctx, &mut c);
+        let owner = from_mut(&mut c).cast();
+        for selectors in [[0x81, 1, 1], [1, 1, 0x80]] {
+            let a = registered_surface(ctx, &mut private_allocation(selectors));
+            resolve_to(ctx, a, 0);
+            let mut private = [[0; 0x24a]; 1];
+            let mut items = open_items(&mut private);
+            assert_eq!(try_open(d, &mut items, 0, 0), 0);
+            let h = items[0].h_device_specific_allocation;
+            for index in 0..3 {
+                let mut records = [[0u64; 4]; 3];
+                records[index][0] = h as u64;
+                let list = records.as_mut_ptr().cast();
+                for (flags, selected) in [
+                    (1, index != 0),
+                    (2, index == 2),
+                    (4, index == 1),
+                    (0x2000, index == 0),
+                    (0x2004, index == 0),
+                ] {
+                    let expected = if selected {
+                        NtStatus::ILLEGAL_INSTRUCTION
+                    } else if flags <= 2 {
+                        NtStatus::INSUFFICIENT_RESOURCES
+                    } else {
+                        NtStatus::SUCCESS
+                    };
+                    assert_eq!(
+                        present_case(owner, list, flags, false, &[]),
+                        expected.raw(),
+                        "flags {flags:#x} slot {index}"
+                    );
+                }
+            }
+            let mut planes = [[0u64; 4]; 2];
+            planes[0][1] = h as u64;
+            planes[1][0] = 1 << 32;
+            let mut overlay = [2u64 << 32, planes.as_mut_ptr() as u64];
+            assert_eq!(
+                present_case(owner, overlay.as_mut_ptr().cast(), 0x1004, false, &[]),
+                NtStatus::ILLEGAL_INSTRUCTION.raw()
+            );
+            try_close(d, &[h]);
+            unsafe { release_allocation_record(ctx, a) };
+        }
+        assert_eq!(
+            ctx.wddm_state.destroy_context(c.handle),
+            nv_win_abi::NvStatus::OK
+        );
+        assert_eq!(unsafe { dxgk_ddi_destroy_device(d) }, 0);
+        assert_eq!(crate::host::pool_balance(), 0);
+    });
+}

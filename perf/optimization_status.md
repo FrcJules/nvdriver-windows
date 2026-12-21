@@ -194,3 +194,17 @@ Median average 109.747 FPS and 0.107% spread. After timing, nine NVIDIA samples 
 | gooseStock598-aligned-1.csv | `d8c0db590786c839697b94f0420b51208cadd3a0f881ce24efcb7aad0c38646e` |
 | gooseStock598-aligned-2.csv | `36e7880876dea4283f813a0e79103ffcad877abb2be73d389eb9af280a7ee7eb` |
 | gooseStock598-aligned-3.csv | `3171b88f81eae0304675780a7bdf5a95d1a106d86c3f85b6badab66300bd0f39` |
+
+## 2026-12-21 UTC · 733 · Audit of 2508 game samples
+
+**Excluded from the scoreboard.** The earlier report compared a single short Cyberpunk window with stock. No qualifying paired triplets or same-scene native benchmark were retained for that comparison. The following averages are recomputed application presents. The CSV filenames identify the archived samples.
+
+| Sample | Intervals | Seconds | Average FPS | Limitation |
+|---|---:|---:|---:|---|
+| cp_2508.csv | 577 | 7.996 | 72.16 | Native benchmark and same-scene pairing unverified |
+| togges_2508_menu.csv | 992 | 8.000 | 124.01 | Capped menu |
+| togges_uncap_2508.csv | 8,244 | 9.990 | 825.23 | Short sample without a matched gameplay scene |
+| goose_2508.csv | 597 | 9.949 | 60.00 | Sync interval 1 and a login window over a black game window |
+| wobbly_2508.csv | 59 | 3.376 | 17.48 | Sync interval 1 and incomplete sample |
+
+Keep the pending 2509 mapping and polling changes separate until measured. The software-rendered D3D11 control in 733 exercises presentation diagnostics only. No FPS improvement is attributed to it.

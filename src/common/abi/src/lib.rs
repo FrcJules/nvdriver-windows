@@ -60,6 +60,7 @@ impl NtStatus {
     pub const PENDING: Self = Self(0x0000_0103_u32 as i32);
     pub const UNSUCCESSFUL: Self = Self(0xC000_0001_u32 as i32);
     pub const NOT_IMPLEMENTED: Self = Self(0xC000_0002_u32 as i32);
+    pub const INVALID_HANDLE: Self = Self(0xC000_0008_u32 as i32);
     pub const INVALID_PARAMETER: Self = Self(0xC000_000D_u32 as i32);
     pub const NO_SUCH_DEVICE: Self = Self(0xC000_000E_u32 as i32);
     pub const INVALID_DEVICE_REQUEST: Self = Self(0xC000_0010_u32 as i32);

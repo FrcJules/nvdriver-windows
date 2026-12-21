@@ -4,6 +4,19 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 2026-12-21 UTC · 733 · Software Present checks and isolated copy writer, offline checkpoint
+
+**Do not deploy this checkout.** Base 0ec54c3 includes the two changes after bbbe945 (732). The INF still says 20.0.16.2508. No package was installed in this session. Boot 20261220-204340 used the virtual display without RTX passthrough or audio. Both NVIDIA services were stopped. Pending 2509 polling and mapping experiments remain separate on the host.
+
+- C08 in parity.md records the new software entry, queue, selector and private-input checks. The ordinary active Blt and ColorFill paths now return C000009A with no provider. This changes application-visible behavior. The prepared slot +30 writer passed 9,280 controlled 621.01 comparisons. It is **not connected** to live submission. The 590h-byte private record, display side effects, writer choice, outer retry state and completion remain open.
+- Host workspace, strict Clippy, the release suite including 287 miniport tests, 17 wire tests and trial733d Windows gates passed (6/6, largest stack 1,000 bytes, zero SIMD). The existing 94 split-read guards remain separate. The test tool tools/present_probe.py correctly observed all 64 WARP presents. See 733g for coverage.
+- Review 733f and 733h for earlier node 3 and node 0 TDRs. A later 2508 boot logged Code Integrity 3004 and Kernel-PnP 411, status C0000428. Current DriverStore verification alone does not establish a loaded driver. Confirm package identity and supported guest signing configuration before another hardware run. Do not change host security or rebind a live display.
+- The saved 2508 windows in perf/optimization_status.md do not support the prior stock comparison. No new gameplay benchmark was run.
+
+Next trace 14194cb40 through 1419c03a0, 1419bf120 and the private-output producer. Establish the original opening and layout offsets, live context copy object, class, capability bits, selected writer and real submission ownership before connecting DMA. Compare the new probe on confirmed 621.01 and the last working custom image under separate preflighted boots. Run with --driver hardware --width 1920 --height 1080 --output FILE, then repeat with --no-readback and a fresh file under a bounded timeout. Verify the DXGI adapter in every row. Record driver and boot identity independently. Keep the 2509 experiment out of that comparison.
+
+---
+
 ## 2026-12-20 23:02 UTC · 732 · VRAM GR global context buffers, L2-cached user APERTURE/GR PTEs, 64 KiB/2 MiB VRAM pages, PT_DIRTY submit flush, and live R620 hardware clocks (build 20.0.16.2508)
 
 - Root-caused the 6–10× 3D FPS gap between custom `2486` (`11.0 FPS` Cyberpunk 2077, `73.8 FPS` at `95% GPU` Togges) and stock `621.01` (`69.75 FPS` Cyberpunk 2077, `124.2 FPS` at `13% GPU` Togges) using targeted D3D12 hardware microbenchmarks:

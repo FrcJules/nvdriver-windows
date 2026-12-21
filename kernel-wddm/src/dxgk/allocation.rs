@@ -148,6 +148,30 @@ pub(super) struct Opening {
     special: Links,
 }
 
+/// A WDK Present carries the opening returned by OpenAllocation, never
+/// an OS allocation ID. The opening retains its backing, even after
+/// withdrawal from the allocation registry, until CloseAllocation.
+pub(super) unsafe fn present_adapter(handle: Pvoid) -> *mut WddmAdapterContext {
+    // SAFETY: the OS pins each referenced opening and its device for this DDI.
+    let opening = handle.cast::<Opening>();
+    unsafe {
+        if opening.is_null() || (*opening).backing.is_null() || (*opening).device.is_null() {
+            return null_mut();
+        }
+        (*(*opening).device).adapter
+    }
+}
+
+/// SAFETY: WDDM pins the selected opening through Present. Missing
+/// endpoints bypass the selector check and are handled by the operation.
+pub(super) unsafe fn permits_present(handle: Pvoid) -> bool {
+    let Some(o) = (unsafe { handle.cast::<Opening>().as_ref() }) else {
+        return true;
+    };
+    !o.backing.is_null()
+        && nv_win_core::wddm_state::present::permits_present(unsafe { &(*o.backing).input })
+}
+
 const CLEANED: u32 = 1 << 15;
 const _: () = {
     assert!(size_of::<Opening>() == 0x60);
