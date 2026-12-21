@@ -6933,3 +6933,35 @@ fn fresh_channel_does_not_falsely_retire_zero_or_high_half_fence() {
         });
     }
 }
+
+#[test]
+fn set_stable_power_state_validates_guards_and_only_one_enables() {
+    // Null adapter or null args are safe no-ops.
+    let mut arg = 1u32;
+    unsafe { dxgk_ddi_set_stable_power_state(null_mut(), from_mut(&mut arg).cast()) };
+    with_adapter(|ctx| {
+        unsafe { dxgk_ddi_set_stable_power_state(from_mut(ctx).cast(), null_mut()) };
+        // Unstarted adapter ignores enable requests.
+        unsafe { dxgk_ddi_set_stable_power_state(from_mut(ctx).cast(), from_mut(&mut arg).cast()) };
+        assert!(!ctx.wddm_state.stable_power_state);
+        // Started adapter enables only for raw == 1; 2, u32::MAX, and 0 all disable.
+        ctx.adapter.lifecycle = nv_win_core::gpu::AdapterLifecycle::Started;
+        unsafe { dxgk_ddi_set_stable_power_state(from_mut(ctx).cast(), from_mut(&mut arg).cast()) };
+        assert!(ctx.wddm_state.stable_power_state);
+        for disable_val in [2u32, u32::MAX, 0u32] {
+            arg = 1;
+            unsafe {
+                dxgk_ddi_set_stable_power_state(from_mut(ctx).cast(), from_mut(&mut arg).cast())
+            };
+            assert!(ctx.wddm_state.stable_power_state);
+            arg = disable_val;
+            unsafe {
+                dxgk_ddi_set_stable_power_state(from_mut(ctx).cast(), from_mut(&mut arg).cast())
+            };
+            assert!(
+                !ctx.wddm_state.stable_power_state,
+                "raw value {disable_val:#x} must disable stable power state"
+            );
+        }
+    });
+}

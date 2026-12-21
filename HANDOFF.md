@@ -4,6 +4,12 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 2026-12-21 07:38 UTC · 741 · Implement P12 SetStablePowerState (0x2080_206f + +0xBE6C state ordering)
+
+Work branch based on a8b7213. REA 1064 (`p12y05_1064.out`) and red regression in `mission/resume741/red.log`. Implemented `WddmState::set_stable_power_state` (`0x2080_206f`, `[4, 3, 0]` / `[4, 0, 0]`, exact `+0xbe6c` mutation order, non-idempotent per-target dispatch) and wired `dxgk_ddi_set_stable_power_state` in `kernel-wddm/src/dxgk.rs` (PASSIVE_LEVEL GSP forwarding under `gsp_lock`). Windows `validate_all.ps1` 6/6 (`298` miniport callbacks, `largest_stack: 1000`, `simd_instructions: 0`), host workspace tests, clippy, and 298/298 release miniport tests passed. Signed 621.01 still owns the RTX 5090 and HDMI/MTT clone, System record 54854. Next: merge PR #114 once Greptile approves, open isolated PR for 741, and complete Y05 `QueryCurrentFence` prologue/epilogue REA.
+
+---
+
 ## 2026-12-21 07:31 UTC · 740 · Verify 1400b24e0/140e50410 leaves and add UMDRIVERPRIVATE A12/A14/A32 serializers
 
 Work branch based on a89ac3c. PR #111 merged to main (`d5a1ed5`); PR #113 (`fix/739-fence-slot-wrap`, `841fadd`) open for Greptile review. REA 1061–1063 (`baseline1061.out`, `leaf1062.out`, `a32a14_1063.out`). Verified `1400b24e0` (`+0x365c[8*node+engine]`) and `140e50410` (unsigned `completed < issued`). Added `GrZcullSection` (A12), `AdapterFeatureFlags` (A32), and `PreNodePair` (A14) in `src/nvidia/src/rmapi/mod.rs` with full truth-table tests. Windows `validate_all.ps1` 6/6, host workspace tests, clippy, and release miniport tests passed. Signed 621.01 still owns the RTX 5090 and HDMI/MTT clone, System record 54854. Next: merge PR #113 once Greptile approves and continue Priority 1/2 parity sweep (Y05 QueryCurrentFence / P12 SetStablePowerState / A03–A09).

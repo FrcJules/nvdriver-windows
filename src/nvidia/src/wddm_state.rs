@@ -1311,6 +1311,7 @@ pub struct WddmState {
     next_process_handle: u32,
     next_hw_queue_handle: u32,
     pub power_state: u32,
+    pub stable_power_state: bool,
     pub interrupt_mask: u32,
     pub paging_ops_built: u64,
     pub page_table_updates: u64,
@@ -1344,6 +1345,7 @@ impl WddmState {
             next_process_handle: 0xB000_0001,
             next_hw_queue_handle: 0xE000_0001,
             power_state: 1, // PowerDeviceD0
+            stable_power_state: false,
             interrupt_mask: 0,
             paging_ops_built: 0,
             page_table_updates: 0,
@@ -1373,6 +1375,7 @@ impl WddmState {
         self.next_process_handle = 0xB000_0001;
         self.next_hw_queue_handle = 0xE000_0001;
         self.power_state = 1; // D0
+        self.stable_power_state = false;
         self.watchdog = RcWatchdog::new();
         self.sync_timeline = SyncTimeline::new();
     }
@@ -1855,6 +1858,53 @@ impl WddmState {
             self.interrupt_mask &= !bit;
         }
         NvStatus::OK
+    }
+
+    /// 621.01 P12 (`141889250`, `14194b8f0`, `14194b740`): RM control command
+    /// `0x2080_206f` payload (`[4, 3, 0]` to enable, `[4, 0, 0]` to disable).
+    pub const RM_CTRL_STABLE_POWER_STATE: u32 = 0x2080_206f;
+
+    pub fn stable_power_payload(enable: bool) -> [u8; 12] {
+        let mut out = [0u8; 12];
+        out[0..4].copy_from_slice(&4u32.to_le_bytes());
+        out[4..8].copy_from_slice(&(if enable { 3u32 } else { 0u32 }).to_le_bytes());
+        out
+    }
+
+    /// Exact 621.01 P12 state-machine semantics:
+    /// - Only `raw_enable == 1` enables; every other value disables.
+    /// - No idempotence guard: repeated calls reissue RM `0x2080_206f`.
+    /// - Enable sets `stable_power_state = true` before iterating targets and
+    ///   clears it on the first failure without rolling back earlier targets.
+    /// - Disable clears `stable_power_state = false` only after all targets
+    ///   succeed, retaining the prior value on failure.
+    #[inline(never)]
+    pub fn set_stable_power_state(
+        &mut self,
+        raw_enable: u32,
+        targets: usize,
+        mut issue: impl FnMut(usize, [u8; 12]) -> bool,
+    ) -> bool {
+        let enable = raw_enable == 1;
+        let payload = Self::stable_power_payload(enable);
+        if enable {
+            self.stable_power_state = true;
+            for i in 0..targets {
+                if !issue(i, payload) {
+                    self.stable_power_state = false;
+                    return false;
+                }
+            }
+            true
+        } else {
+            for i in 0..targets {
+                if !issue(i, payload) {
+                    return false;
+                }
+            }
+            self.stable_power_state = false;
+            true
+        }
     }
 
     #[inline(never)]
@@ -3444,5 +3494,63 @@ mod tests {
         assert_eq!(st.unmap_cpu_host_aperture(0x10), NvStatus::OK);
         assert_eq!(st.destroy_hw_queue(hwq), NvStatus::OK);
         assert_eq!(st.destroy_process(proc_h), NvStatus::OK);
+    }
+
+    #[test]
+    fn stable_power_state_matches_p12_payload_ordering_and_partial_failure() {
+        let mut st = WddmState::new();
+        assert!(!st.stable_power_state);
+        assert_eq!(
+            WddmState::stable_power_payload(true),
+            [4, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0]
+        );
+        assert_eq!(
+            WddmState::stable_power_payload(false),
+            [4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
+
+        // Enable sets state before issuing and stops on first failure, clearing state.
+        let mut seen = [0usize; 3];
+        let mut n = 0usize;
+        assert!(!st.set_stable_power_state(1, 3, |i, payload| {
+            seen[n] = i;
+            n += 1;
+            assert_eq!(payload, WddmState::stable_power_payload(true));
+            i == 0
+        }));
+        assert_eq!(n, 2);
+        assert_eq!(&seen[..2], &[0, 1]);
+        assert!(!st.stable_power_state);
+
+        // Successful enable keeps state = true; repeated enable still reissues (no idempotence).
+        let mut calls = 0usize;
+        assert!(st.set_stable_power_state(1, 2, |_, _| {
+            calls += 1;
+            true
+        }));
+        assert!(st.stable_power_state);
+        assert_eq!(calls, 2);
+        assert!(st.set_stable_power_state(1, 2, |_, _| {
+            calls += 1;
+            true
+        }));
+        assert_eq!(calls, 4);
+
+        // Failed disable retains prior state = true and stops on first failure.
+        let mut dcalls = 0usize;
+        assert!(!st.set_stable_power_state(2, 3, |i, payload| {
+            dcalls += 1;
+            assert_eq!(payload, WddmState::stable_power_payload(false));
+            i == 0
+        }));
+        assert_eq!(dcalls, 2);
+        assert!(st.stable_power_state);
+
+        // Successful disable clears state = false (any raw != 1 disables).
+        assert!(st.set_stable_power_state(u32::MAX, 2, |_, payload| {
+            assert_eq!(payload, WddmState::stable_power_payload(false));
+            true
+        }));
+        assert!(!st.stable_power_state);
     }
 }

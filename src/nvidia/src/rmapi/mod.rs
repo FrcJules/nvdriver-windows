@@ -2491,9 +2491,6 @@ pub fn fill_segment_header(out: &mut [u8]) -> Result<(), NvStatus> {
     Ok(())
 }
 
-/// 621.01 141956cad..141956daf (A24) and 141957045..141957075 (A26).
-/// Writes the four QWORD memory sizes at +b968/+b970/+b978/+b980 and
-/// projects their low DWORDs into +bcc4/+bcc8/+bccc/+bcd0 without saturation.
 /// 621.01 UMDRIVERPRIVATE A12 (`141955c60`): GR context header (`+0x6fc3`,
 /// `+0x6fc7`) and up to 8 ZCULL slots (`+0x6fcb + 0x28*i`, `0x2080_1206`).
 /// Zero-fills the entire `0x148`-byte region `[+0x6fc3, +0x710b)`, writes both
@@ -2604,6 +2601,9 @@ impl PreNodePair {
     }
 }
 
+/// 621.01 141956cad..141956daf (A24) and 141957045..141957075 (A26).
+/// Writes the four QWORD memory sizes at +b968/+b970/+b978/+b980 and
+/// projects their low DWORDs into +bcc4/+bcc8/+bccc/+bcd0 without saturation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MemorySizes {
     pub local_total: u64,
