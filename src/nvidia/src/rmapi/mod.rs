@@ -140,6 +140,7 @@ pub struct RmServer {
     control_storage: Option<ControlStorage>,
     clocks: Option<ClockTelemetry>,
     wide_memory: Option<WideMemoryFields>,
+    base_private: Option<BasePrivateFields>,
     clients: [RmClient; MAX_CLIENTS],
     objects: [RmObjectEntry; MAX_OBJECTS],
     heap_owners: [Option<memory::objects::Owner>; MAX_OBJECTS],
@@ -173,6 +174,7 @@ impl RmServer {
             control_storage: Some(Self::standalone_storage),
             clocks: None,
             wide_memory: None,
+            base_private: None,
             clients: [RmClient::EMPTY; MAX_CLIENTS],
             objects: [RmObjectEntry::empty(); MAX_OBJECTS],
             heap_owners: [const { None }; MAX_OBJECTS],
@@ -194,6 +196,7 @@ impl RmServer {
         self.registration = identity::Registration::EMPTY;
         self.clocks = None;
         self.wide_memory = None;
+        self.base_private = None;
     }
 
     /// Set once for the lifetime of a kernel owner, outside control dispatch.
@@ -317,6 +320,9 @@ impl RmServer {
         if let Some(wide_memory) = self.wide_memory {
             wide_memory.write(out);
         }
+        if let Some(base_private) = self.base_private {
+            base_private.write(out);
+        }
         Ok(())
     }
 
@@ -334,6 +340,14 @@ impl RmServer {
 
     pub fn wide_memory(&self) -> Option<WideMemoryFields> {
         self.wide_memory
+    }
+
+    pub fn set_base_private(&mut self, base_private: Option<BasePrivateFields>) {
+        self.base_private = base_private;
+    }
+
+    pub fn base_private(&self) -> Option<BasePrivateFields> {
+        self.base_private
     }
 
     pub fn set_cpu_info(&mut self, cpu: cpu::CpuInfo) {
@@ -2689,6 +2703,72 @@ impl PreNodePair {
             out[0x731f..0x7323].copy_from_slice(&lo.to_le_bytes());
             out[0x7323..0x7327].copy_from_slice(&hi.to_le_bytes());
         }
+    }
+}
+
+/// 621.01 UMDRIVERPRIVATE A03/A06/A07 base serializer (`141950510`, destination `reply + 0x20`):
+/// - `14195066a..682`: splits `cache+0x1824` into `reply+0x00ec` (`& !0xf`) and `reply+0x00f0` (`& 0xf`).
+/// - `141950756..76c`, `141950d0b..ed1`: merges selected bits from `cache+0x04`, `cache+0x1874`,
+///   `cache+0x1878`, and `cache+0x188c` into `reply+0x189f` (`dst+0x187f`) and `reply+0x18b7`
+///   (`dst+0x1897`), preserving untouched bits, and writes `reply+0x18af`/`reply+0x18b3`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct BasePrivateFields {
+    pub cache_1824: u32,
+    pub flags_04: u32,
+    pub flags_1874: u32,
+    pub byte_1878: u8,
+    pub byte_188c: u8,
+}
+
+impl BasePrivateFields {
+    const MASK_189F_FROM_04_SHR5: u32 = 0x0000_00fc; // bits 2,3,4,5,6,7
+    const MASK_189F_FROM_04_SHL5: u32 = 0x1e00_0000; // bits 25,26,27,28
+
+    /// Computes the merged DWORD at `reply+0x189f` (`dst+0x187f`), preserving untouched bits.
+    pub const fn merge_189f(self, existing: u32) -> u32 {
+        let mut v = existing;
+        // bits 0..=1 from cache+0x1874
+        v = (v & !0x3) | (self.flags_1874 & 0x3);
+        // bits 2..=7 from flags_04 >> 5
+        v = (v & !Self::MASK_189F_FROM_04_SHR5)
+            | ((self.flags_04 >> 5) & Self::MASK_189F_FROM_04_SHR5);
+        // bit 8 from byte_188c bit 0
+        v = (v & !0x100) | (((self.byte_188c as u32) << 8) & 0x100);
+        // bit 9 from flags_04 >> 4
+        v = (v & !0x200) | ((self.flags_04 >> 4) & 0x200);
+        // bit 14 from byte_1878 != 0
+        v = if self.byte_1878 != 0 {
+            v | 0x4000
+        } else {
+            v & !0x4000
+        };
+        // bit 19 from flags_04 << 3
+        v = (v & !0x8_0000) | ((self.flags_04 << 3) & 0x8_0000);
+        // bit 21 from flags_04 << 4
+        v = (v & !0x20_0000) | ((self.flags_04 << 4) & 0x20_0000);
+        // bits 25..=28 from flags_04 << 5
+        v = (v & !Self::MASK_189F_FROM_04_SHL5)
+            | ((self.flags_04 << 5) & Self::MASK_189F_FROM_04_SHL5);
+        v
+    }
+
+    /// Computes the merged DWORD at `reply+0x18b7` (`dst+0x1897`), preserving untouched bits.
+    pub const fn merge_18b7(self, existing: u32) -> u32 {
+        (existing & !0xe) | ((self.flags_04 >> 3) & 0xe)
+    }
+
+    pub fn write(self, out: &mut [u8]) {
+        if out.len() < UMDRIVERPRIVATE_SIZE_621 {
+            return;
+        }
+        out[0x00ec..0x00f0].copy_from_slice(&(self.cache_1824 & !0xf).to_le_bytes());
+        out[0x00f0..0x00f4].copy_from_slice(&(self.cache_1824 & 0xf).to_le_bytes());
+        let cur_189f = u32::from_le_bytes([out[0x189f], out[0x18a0], out[0x18a1], out[0x18a2]]);
+        out[0x189f..0x18a3].copy_from_slice(&self.merge_189f(cur_189f).to_le_bytes());
+        out[0x18af..0x18b3].copy_from_slice(&(self.flags_04 & 1).to_le_bytes());
+        out[0x18b3..0x18b7].copy_from_slice(&((self.flags_04 >> 2) & 1).to_le_bytes());
+        let cur_18b7 = u32::from_le_bytes([out[0x18b7], out[0x18b8], out[0x18b9], out[0x18ba]]);
+        out[0x18b7..0x18bb].copy_from_slice(&self.merge_18b7(cur_18b7).to_le_bytes());
     }
 }
 
@@ -5728,6 +5808,64 @@ mod tests {
 
         srv.init_zeroed();
         assert!(srv.wide_memory().is_none());
+    }
+
+    #[test]
+    fn base_private_fields_match_a03_split_and_a06_a07_bitfield_merges() {
+        let mut srv = std::boxed::Box::new(RmServer::new());
+        let fields = BasePrivateFields {
+            cache_1824: 0x1234_567b,
+            flags_04: 0x00ff_ffff,
+            flags_1874: 0x2,
+            byte_1878: 7,
+            byte_188c: 1,
+        };
+        let mut baseline = vec![0u8; UMDRIVERPRIVATE_SIZE_621];
+        srv.write_private(None, 1, &mut baseline).unwrap();
+        let pre_189f = u32::from_le_bytes([
+            baseline[0x189f],
+            baseline[0x18a0],
+            baseline[0x18a1],
+            baseline[0x18a2],
+        ]);
+        let pre_18b7 = u32::from_le_bytes([
+            baseline[0x18b7],
+            baseline[0x18b8],
+            baseline[0x18b9],
+            baseline[0x18ba],
+        ]);
+
+        srv.set_base_private(Some(fields));
+        assert_eq!(srv.base_private(), Some(fields));
+
+        let mut out = vec![0u8; UMDRIVERPRIVATE_SIZE_621];
+        srv.write_private(None, 1, &mut out).unwrap();
+        assert_eq!(out[0x00ec..0x00f0], 0x1234_5670u32.to_le_bytes());
+        assert_eq!(out[0x00f0..0x00f4], 0x0000_000bu32.to_le_bytes());
+        assert_eq!(out[0x18af..0x18b3], 1u32.to_le_bytes());
+        assert_eq!(out[0x18b3..0x18b7], 1u32.to_le_bytes());
+        assert_eq!(
+            out[0x189f..0x18a3],
+            fields.merge_189f(pre_189f).to_le_bytes()
+        );
+        assert_eq!(
+            out[0x18b7..0x18bb],
+            fields.merge_18b7(pre_18b7).to_le_bytes()
+        );
+
+        // Verify untouched bits in +0x189f and +0x18b7 are preserved.
+        let untouched_189f = 0xe1d7_bc00u32;
+        assert_eq!(
+            BasePrivateFields::default().merge_189f(untouched_189f),
+            untouched_189f
+        );
+        assert_eq!(
+            BasePrivateFields::default().merge_18b7(0xffff_fff1),
+            0xffff_fff1
+        );
+
+        srv.init_zeroed();
+        assert!(srv.base_private().is_none());
     }
 }
 

@@ -4,6 +4,12 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 2026-12-21 08:26 UTC · 749 · P08/P09 AdapterPowerMachine & UMDRIVERPRIVATE A03/A06/A07 BasePrivateFields
+
+Work branch based on 6f9d3e3. Static disassembly (`a03a04_1073.txt`, `p08p09_1074.txt`) on 621.01 (`3f8d33495cabeb2fa11ebdcf0b12705e9ccfb4e53005324bcd86e9dea8ba2ab4`). Implemented `AdapterPowerMachine` (`14194c1b0`, `140dfaff0`, `140dfafb0` commit-before-vs-after lower-op ordering and `+0xc2c` bit 3 latch) in `src/nvidia/src/wddm_state.rs` wired into `WddmState::apply_power_transition`, and `BasePrivateFields` (A03 `+0x1824` split and A06/A07 bitfield merges preserving untouched bits) in `src/nvidia/src/rmapi/mod.rs` wired into `RmServer::write_private_with_runlist`. Signed 621.01 still owns the RTX 5090 and HDMI/MTT clone, System record 54854. Next: merge PR #117 once Greptile approves, open isolated PR for 748+749, and investigate 2472 timeout offline closure & remaining A10/A11/A15–A17/A20–A23 groups.
+
+---
+
 ## 2026-12-21 08:18 UTC · 748 · P18 SetPowerPState (+0x2a0, 104 WDDM slots) & P13 PowerSourcePropagation
 
 Work branch based on 7624feb. REA 1072 (`p18_1072.out`). Implemented `PowerSourcePropagation` (`0x2080_205b`) in `src/nvidia/src/wddm_state.rs` and registered `dxgk_ddi_set_power_p_state` (`+0x2a0`) in `kernel-wddm/src/dxgk.rs` and `wddm-callback-inventory.csv` (104 verified WDDM callbacks). Verified host fmt/clippy/workspace, 303/303 Linux release miniport tests, and Windows `validate_all.ps1` 6/6 (`largest_stack: 1000`, `simd_instructions: 0`). Signed 621.01 still owns the RTX 5090 and HDMI/MTT clone, System record 54854. Next: merge PR #117 once Greptile approves, open isolated PR for 748, and continue Priority 1/2 sweep.

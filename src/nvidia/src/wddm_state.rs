@@ -1318,6 +1318,204 @@ pub enum PowerTarget {
     },
 }
 
+/// Steps emitted by `AdapterPowerMachine::transition` (`14194c1b0`) in exact 621.01 order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PowerTransitionStep {
+    /// Early specialized D0 path (`v1b8(2)`): skips normal publication.
+    EarlyRestore,
+    /// Power-manager notification (`140deb0f0` / `140deaff0`).
+    NotifyManager { new_state: u32, action: u32 },
+    /// Subsystem notification (`+0x5270 -> 141975a20`).
+    NotifySubsystem {
+        new_state: u32,
+        old_state: u32,
+        action: u32,
+    },
+    /// Display notification (`v1d8().v3c0()`).
+    NotifyDisplay {
+        new_state: u32,
+        old_state: u32,
+        action: u32,
+    },
+    /// `+0x110` (`140dfaff0 -> 1400e58e0`): invoked only when `power_active_bit3` is clear.
+    EnableLower,
+    /// `+0x118` (`140dfafb0 -> 1400e56d0`): invoked only when `power_active_bit3` is set.
+    DisableLower,
+    /// Lower power operation (`v1c0` / `140de5290`) with selected code.
+    LowerOp { code: u32, state: u32 },
+}
+
+/// 621.01 P08/P09 (`14194c1b0`, `140dfaff0`, `140dfafb0`) adapter power state machine:
+/// models exact commit-before-vs-after lower-operation ordering, `+0xc2c` bit 3 latch
+/// semantics (set even on lower failure), and `+0x1990..+0x19a0` lower code selection.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AdapterPowerMachine {
+    pub current_state: u32,
+    pub previous_state: u32,
+    pub flag_250: bool,
+    pub phase_254: u32,
+    pub power_active_bit3: bool,
+    pub selectors: [u32; 5],
+}
+
+impl AdapterPowerMachine {
+    pub const INVALID_INTERNAL_STATE: u32 = 0x57;
+    pub const OVERRIDE_CODE_400: u32 = 0x400;
+
+    pub const fn new() -> Self {
+        Self {
+            current_state: 1,
+            previous_state: 1,
+            flag_250: false,
+            phase_254: 1,
+            power_active_bit3: false,
+            selectors: [0; 5],
+        }
+    }
+
+    /// Executes 621.01 `14194c1b0` transition ordering for `internal_state` in `1..=6`.
+    /// Returns `Err(0x57)` without mutating state for out-of-range internal states.
+    pub fn transition(
+        &mut self,
+        internal_state: u32,
+        action: u32,
+        early_restore: bool,
+        override_400: bool,
+        mut on_step: impl FnMut(PowerTransitionStep, &Self) -> bool,
+    ) -> Result<(), u32> {
+        if !(1..=6).contains(&internal_state) {
+            return Err(Self::INVALID_INTERNAL_STATE);
+        }
+        match internal_state {
+            1 => {
+                if early_restore {
+                    let _ = on_step(PowerTransitionStep::EarlyRestore, self);
+                    return Ok(());
+                }
+                // 140dfaff0: invoke 1400e58e0 only when bit 3 is clear, and set bit 3
+                // unconditionally even if the lower call fails.
+                if !self.power_active_bit3 {
+                    let _ = on_step(PowerTransitionStep::EnableLower, self);
+                    self.power_active_bit3 = true;
+                }
+                // 14194c4f6..513: commit previous/current/+0x250/+0x254 BEFORE notifications.
+                let old = self.current_state;
+                self.previous_state = old;
+                self.current_state = 1;
+                self.flag_250 = false;
+                self.phase_254 = 1;
+                let _ = on_step(
+                    PowerTransitionStep::NotifyManager {
+                        new_state: 1,
+                        action,
+                    },
+                    self,
+                );
+                let _ = on_step(
+                    PowerTransitionStep::NotifySubsystem {
+                        new_state: 1,
+                        old_state: old,
+                        action,
+                    },
+                    self,
+                );
+                let _ = on_step(
+                    PowerTransitionStep::NotifyDisplay {
+                        new_state: 1,
+                        old_state: old,
+                        action,
+                    },
+                    self,
+                );
+                Ok(())
+            }
+            2..=5 => {
+                let old = self.current_state;
+                let _ = on_step(
+                    PowerTransitionStep::NotifyManager {
+                        new_state: internal_state,
+                        action,
+                    },
+                    self,
+                );
+                let _ = on_step(
+                    PowerTransitionStep::NotifySubsystem {
+                        new_state: internal_state,
+                        old_state: old,
+                        action,
+                    },
+                    self,
+                );
+                let _ = on_step(
+                    PowerTransitionStep::NotifyDisplay {
+                        new_state: internal_state,
+                        old_state: old,
+                        action,
+                    },
+                    self,
+                );
+                if self.power_active_bit3 {
+                    let _ = on_step(PowerTransitionStep::DisableLower, self);
+                    self.power_active_bit3 = false;
+                }
+                // 14194c741..74d: commit state BEFORE lower operation.
+                self.previous_state = old;
+                self.current_state = internal_state;
+                let code = if override_400 {
+                    Self::OVERRIDE_CODE_400
+                } else {
+                    self.selectors[(internal_state - 2) as usize]
+                };
+                let _ = on_step(
+                    PowerTransitionStep::LowerOp {
+                        code,
+                        state: internal_state,
+                    },
+                    self,
+                );
+                Ok(())
+            }
+            6 => {
+                let old = self.current_state;
+                // 14194c8fb..952: shutdown notifies subsystem and display (not manager).
+                let _ = on_step(
+                    PowerTransitionStep::NotifySubsystem {
+                        new_state: 6,
+                        old_state: old,
+                        action,
+                    },
+                    self,
+                );
+                let _ = on_step(
+                    PowerTransitionStep::NotifyDisplay {
+                        new_state: 6,
+                        old_state: old,
+                        action,
+                    },
+                    self,
+                );
+                if self.power_active_bit3 {
+                    let _ = on_step(PowerTransitionStep::DisableLower, self);
+                    self.power_active_bit3 = false;
+                }
+                // 14194c971..9f5: lower op runs BEFORE committing state 6.
+                let code = self.selectors[4];
+                let _ = on_step(PowerTransitionStep::LowerOp { code, state: 6 }, self);
+                self.previous_state = old;
+                self.current_state = 6;
+                Ok(())
+            }
+            _ => Err(Self::INVALID_INTERNAL_STATE),
+        }
+    }
+}
+
+impl Default for AdapterPowerMachine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// 621.01 P16 (`140e49070 -> 140e2ea70`) and P17 (`14197b9c0 -> 1418afd00`)
 /// power-component runtime dispatch contracts.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -1457,6 +1655,7 @@ pub struct WddmState {
     next_hw_queue_handle: u32,
     pub power_state: u32,
     pub internal_power_state: u32,
+    pub power_machine: AdapterPowerMachine,
     pub sleep_hibernate_gated: bool,
     pub stable_power_state: bool,
     pub interrupt_mask: u32,
@@ -1493,6 +1692,7 @@ impl WddmState {
             next_hw_queue_handle: 0xE000_0001,
             power_state: 1, // PowerDeviceD0
             internal_power_state: 1,
+            power_machine: AdapterPowerMachine::new(),
             sleep_hibernate_gated: false,
             stable_power_state: false,
             interrupt_mask: 0,
@@ -1525,6 +1725,7 @@ impl WddmState {
         self.next_hw_queue_handle = 0xE000_0001;
         self.power_state = 1; // D0
         self.internal_power_state = 1;
+        self.power_machine = AdapterPowerMachine::new();
         self.sleep_hibernate_gated = false;
         self.stable_power_state = false;
         self.watchdog = RcWatchdog::new();
@@ -2138,11 +2339,14 @@ impl WddmState {
         if let PowerTarget::Adapter {
             internal_state,
             device_state,
-            ..
+            action,
         } = target
         {
+            let _ = self
+                .power_machine
+                .transition(internal_state, action, false, false, |_, _| true);
             self.power_state = device_state;
-            self.internal_power_state = internal_state;
+            self.internal_power_state = self.power_machine.current_state;
         }
         Ok(target)
     }
@@ -3965,5 +4169,119 @@ mod tests {
         assert_eq!(mgr, Some(false));
         assert_eq!(seen, [true, true, true]);
         assert_eq!(count, 3);
+    }
+
+    #[test]
+    fn adapter_power_machine_matches_p08_p09_commit_ordering_and_bit3_latch() {
+        let mut m = AdapterPowerMachine::new();
+        m.selectors = [0x12, 0x13, 0x14, 0x15, 0x16];
+        // Invalid internal states return 0x57 with no mutation or steps.
+        for bad in [0u32, 7, u32::MAX] {
+            assert_eq!(
+                m.transition(bad, 0, false, false, |_, _| panic!()),
+                Err(0x57)
+            );
+        }
+        // P08 D0: EnableLower runs when bit3 is clear; bit3 latches even on failure;
+        // state commits BEFORE notifications.
+        m.current_state = 4;
+        m.flag_250 = true;
+        m.phase_254 = 0;
+        let mut d0_steps: [Option<(PowerTransitionStep, u32, u32, bool)>; 8] = [None; 8];
+        let mut d0_count = 0usize;
+        m.transition(1, 5, false, false, |step, cur| {
+            d0_steps[d0_count] = Some((
+                step,
+                cur.current_state,
+                cur.previous_state,
+                cur.power_active_bit3,
+            ));
+            d0_count += 1;
+            false // simulate EnableLower failure
+        })
+        .unwrap();
+        assert!(m.power_active_bit3);
+        assert_eq!(m.current_state, 1);
+        assert_eq!(m.previous_state, 4);
+        assert!(!m.flag_250);
+        assert_eq!(m.phase_254, 1);
+        assert_eq!(d0_count, 4);
+        assert_eq!(
+            d0_steps[0],
+            Some((PowerTransitionStep::EnableLower, 4, 1, false))
+        );
+        assert_eq!(
+            d0_steps[1],
+            Some((
+                PowerTransitionStep::NotifyManager {
+                    new_state: 1,
+                    action: 5
+                },
+                1,
+                4,
+                true
+            ))
+        );
+        // Second D0 skips EnableLower because bit3 is already set.
+        let mut enable_again = false;
+        m.transition(1, 0, false, false, |step, _| {
+            if step == PowerTransitionStep::EnableLower {
+                enable_again = true;
+            }
+            true
+        })
+        .unwrap();
+        assert!(!enable_again);
+
+        // P08 early restore: invokes EarlyRestore and leaves state unchanged.
+        m.current_state = 4;
+        let mut early = false;
+        m.transition(1, 0, true, false, |step, _| {
+            assert_eq!(step, PowerTransitionStep::EarlyRestore);
+            early = true;
+            true
+        })
+        .unwrap();
+        assert!(early);
+        assert_eq!(m.current_state, 4);
+
+        // P09 D3 (state 4): commits BEFORE LowerOp; override_400 forces 0x400; clears bit3.
+        m.current_state = 1;
+        m.power_active_bit3 = true;
+        let mut lower_seen = None;
+        m.transition(4, 2, false, true, |step, cur| {
+            if let PowerTransitionStep::LowerOp { code, state } = step {
+                lower_seen = Some((
+                    code,
+                    state,
+                    cur.current_state,
+                    cur.previous_state,
+                    cur.power_active_bit3,
+                ));
+            }
+            false // dispatcher still succeeds
+        })
+        .unwrap();
+        assert_eq!(lower_seen, Some((0x400, 4, 4, 1, false)));
+
+        // P09 Shutdown (state 6): commits AFTER LowerOp and skips NotifyManager.
+        m.current_state = 1;
+        m.power_active_bit3 = true;
+        let mut shut_lower = None;
+        let mut saw_mgr = false;
+        m.transition(6, 4, false, false, |step, cur| {
+            if matches!(step, PowerTransitionStep::NotifyManager { .. }) {
+                saw_mgr = true;
+            }
+            if let PowerTransitionStep::LowerOp { code, state } = step {
+                shut_lower = Some((code, state, cur.current_state, cur.power_active_bit3));
+            }
+            false
+        })
+        .unwrap();
+        assert!(!saw_mgr);
+        assert_eq!(shut_lower, Some((0x16, 6, 1, false))); // saw pre-commit state 1
+        assert_eq!(m.current_state, 6);
+        assert_eq!(m.previous_state, 1);
     }
 }
