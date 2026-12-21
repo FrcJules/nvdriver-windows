@@ -1375,8 +1375,10 @@ impl PowerComponentRuntime {
 
     /// P17 worker (`1418afd00`) + wrapper (`14197b9c0`):
     /// null adapter/GUID -> `0xC000_000D`, disabled capability -> `0xC000_000D`,
-    /// missing manager -> `0xC000_009A` (passed through unchanged), unknown GUID
-    /// -> `0` (`STATUS_SUCCESS`) without dispatch.
+    /// missing manager -> `0xC000_009A` (passed through unchanged). When active,
+    /// invokes `dispatch(guid)` and returns `0` (`STATUS_SUCCESS`); the caller's
+    /// `dispatch` callback is responsible for matching recognized GUIDs and
+    /// ignoring unknown ones.
     pub fn control_request(
         self,
         adapter_present: bool,
@@ -1398,6 +1400,47 @@ impl PowerComponentRuntime {
             0
         };
         Self::translate_wrapper_status(raw)
+    }
+}
+
+/// 621.01 P13 (`14194b210`): system power-source query (`ZwPowerInformation(5)`),
+/// `+0xba8` propagation, and per-target RM `0x2080_205b` dispatch continuing
+/// across individual failures.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PowerSourcePropagation {
+    pub flag_3b6c_bit3: bool,
+    pub target_count: usize,
+}
+
+impl PowerSourcePropagation {
+    pub const RM_CTRL_POWER_SOURCE: u32 = 0x2080_205b;
+
+    /// `14194b265..283`: `AcOnLine != 0` -> RM payload `0` (AC); `0` -> `1` (DC).
+    pub const fn rm_payload(ac_online: bool) -> [u8; 4] {
+        (if ac_online { 0u32 } else { 1u32 }).to_le_bytes()
+    }
+
+    /// Runs P13 propagation: exits immediately if `flag_3b6c_bit3` is set or
+    /// `query_status != 0` (including positive nonzero statuses), notifies
+    /// `+0xba8` with `ac_online`, then issues `0x2080_205b` for every target in
+    /// `0..target_count`, continuing after individual failures. Returns the
+    /// number of targets dispatched.
+    pub fn run(
+        self,
+        query_status: i32,
+        ac_online: bool,
+        mut notify_manager: impl FnMut(bool),
+        mut issue_rm: impl FnMut(usize, [u8; 4]) -> bool,
+    ) -> usize {
+        if self.flag_3b6c_bit3 || query_status != 0 {
+            return 0;
+        }
+        notify_manager(ac_online);
+        let payload = Self::rm_payload(ac_online);
+        for i in 0..self.target_count {
+            let _ = issue_rm(i, payload);
+        }
+        self.target_count
     }
 }
 
@@ -3885,5 +3928,42 @@ mod tests {
             0
         );
         assert_eq!(seen_guid, Some([0xaa; 16]));
+    }
+
+    #[test]
+    fn power_source_propagation_matches_p13_gating_payload_and_continuation() {
+        assert_eq!(PowerSourcePropagation::rm_payload(true), 0u32.to_le_bytes());
+        assert_eq!(
+            PowerSourcePropagation::rm_payload(false),
+            1u32.to_le_bytes()
+        );
+        // flag_3b6c_bit3 or any nonzero query status (including positive) skips all work.
+        for (gated, status) in [(true, 0), (false, -1), (false, 1)] {
+            let p = PowerSourcePropagation {
+                flag_3b6c_bit3: gated,
+                target_count: 3,
+            };
+            assert_eq!(p.run(status, true, |_| panic!(), |_, _| panic!()), 0);
+        }
+        // Continues across per-target RM failures without retry or rollback.
+        let mut mgr = None;
+        let mut seen = [false; 3];
+        let count = PowerSourcePropagation {
+            flag_3b6c_bit3: false,
+            target_count: 3,
+        }
+        .run(
+            0,
+            false,
+            |ac| mgr = Some(ac),
+            |i, payload| {
+                seen[i] = true;
+                assert_eq!(payload, 1u32.to_le_bytes());
+                i != 1 // fail target 1, must still visit target 2
+            },
+        );
+        assert_eq!(mgr, Some(false));
+        assert_eq!(seen, [true, true, true]);
+        assert_eq!(count, 3);
     }
 }

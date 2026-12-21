@@ -7247,4 +7247,9 @@ fn power_component_callbacks_translate_disabled_status_and_preserve_bytes_return
         );
         assert_eq!(bytes_returned, 0x5555);
     });
+    // P18 DxgkDdiSetPowerPState unconditionally returns STATUS_SUCCESS.
+    assert_eq!(
+        unsafe { dxgk_ddi_set_power_p_state(null_mut(), u32::MAX, u32::MAX) },
+        0
+    );
 }
