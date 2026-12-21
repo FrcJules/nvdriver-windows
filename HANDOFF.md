@@ -4,6 +4,12 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 2026-12-21 08:07 UTC · 746 · UMDRIVERPRIVATE A34 WideMemoryFields (+cdd0/+cdd8/+cde0, +b988/+b990)
+
+Work branch based on 576b157. REA 1070 (`a34_1070.out`). Added `WideMemoryFields` in `src/nvidia/src/rmapi/mod.rs` matching `1419563a0..3e2` and `141956da8..feb` (`cap36` gate, `align_up(floor(Q * 20 / 100), 1 MiB)`, unaligned `< cap` retention, unconditional 64-bit stores). Verified host fmt/clippy/workspace, 302/302 release miniport tests, and Windows `validate_all.ps1` 6/6. Signed 621.01 still owns the RTX 5090 and HDMI/MTT clone, System record 54854. Next: merge PR #116 once Greptile approves, and continue Priority 1/2 sweep.
+
+---
+
 ## 2026-12-21 08:03 UTC · 745 · P14 NotifyAcpiEvent & P15 PowerComponentInfo contracts
 
 Work branch based on 5d4105a. REA 1069 (`p14p15_1069.out`) and red regression in `mission/resume745/red.log`. Updated `dxgk_ddi_notify_acpi_event` (null adapter -> `STATUS_INVALID_PARAMETER`, preserves `out_flags`) and `QueryAdapterInfoType::PowerComponentInfo` (clears `0x150` bytes and returns `STATUS_SUCCESS` when disabled provider) in `kernel-wddm/src/dxgk.rs`. Verified 302/302 Linux release miniport tests and Windows `validate_all.ps1` 6/6 (`largest_stack: 1000`, `simd_instructions: 0`). Signed 621.01 still owns the RTX 5090 and HDMI/MTT clone, System record 54854. Next: open isolated PR for Y05 + P03 + P14 + P15 against `main` (`7745b70`), then continue Priority 1/2 sweep.
