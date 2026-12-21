@@ -4,6 +4,12 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 2026-12-21 05:40 UTC · 738 · Reject unbound hardware queue submissions
+
+Work branch based on 7e11ecb. REA 1056–58, direct and writer replays in parity.md 738a–c. Trial738 passed 6/6, 294 callbacks, 1000-byte maximum stack, zero SIMD. The queue-specific production backend remains absent. Keep hardware scheduling disabled. No driver install, reset or reboot. Signed 621.01 still owns the RTX 5090 and the HDMI clone, System record 54854. Next audit ordinary and paging progress through wrap and recovery for the recorded 2472 timeouts. No attribution based on packet length.
+
+---
+
 ## 2026-12-21 05:24 UTC · 737 · Queue configuration and parent checks
 
 On 70a4f6e plus the 737 changes. Clean737 rebuilt and passed 6/6 with 292 callbacks. No new deployment. Stock 621.01 PnP 0, same active console and physical 5090, AndroidTV plus VDD by MTT cloned on DISPLAY3 at 1080p60. Windows System record 54854 still identifies the original 20261220-222849 boot. Kernel-General corrected the clock back three hours at 05:19:29 UTC. Windows may now compute LastBootUpTime as 20261220-192850. No new TDR or crash dumps. The first trial737 was stale. Use fresh output when timestamps are suspect, including in the review worktree. See parity.md 737 and mission/resume737. PR #111 isolates the prior fence fix on a2cd9a1. Keep 733–735 unfinished Present and 2509 host experiments separate. Next verify the C05 node and engine selectors together with channel publication. No synthetic handle-derived token is a verified replacement.

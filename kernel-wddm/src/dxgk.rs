@@ -381,6 +381,20 @@ struct WddmProcessWrapper {
     handle: u32,
 }
 
+/// Runs under the adapter state lock. The owner must retain the channel
+/// through dispatch, including any pending publication.
+type QueueSubmit = fn(
+    &WddmHwQueueWrapper,
+    scheduler::hw_queue::Lane,
+    scheduler::hw_queue::Descriptor,
+) -> NtStatusRaw;
+
+struct QueueChannel {
+    flags_360: u32,
+    pending_320: u32,
+    submit: QueueSubmit,
+}
+
 /// NonPagedPool wrapper handed back to `dxgkrnl` as `hHwQueue` from `DxgkDdiCreateHwQueue`.
 #[repr(C)]
 struct WddmHwQueueWrapper {
@@ -391,6 +405,9 @@ struct WddmHwQueueWrapper {
     owner: usize,
     fence_cpu_va: AtomicU64,
     fence_gpu_va: AtomicU64,
+    // Only the owner of a registered, queue-specific H may install
+    // this operation. Ordinary context and paging channels are distinct.
+    channel: Option<QueueChannel>,
 }
 
 /// Subset of WDDM `DXGK_START_INFO` handed to `DxgkDdiStartDevice`.
@@ -4743,6 +4760,8 @@ unsafe extern "system" fn dxgk_ddi_create_hw_queue(
         (*w).owner = h_context as usize;
         (*w).fence_cpu_va = AtomicU64::new(0);
         (*w).fence_gpu_va = AtomicU64::new(0);
+        // The WDDM 2.6 adapter has no hardware scheduling provider.
+        (*w).channel = None;
         // 14190c6a4..6a9. Only initialize dxgkrnl's queue progress
         // storage during creation. Never advance it during submission.
         let progress = arg.hw_queue_progress_fence_cpu_va.cast::<u64>();
@@ -4790,27 +4809,52 @@ unsafe extern "system" fn dxgk_ddi_submit_command_to_hw_queue(
     if hwq.adapter.cast() != miniport_device_context {
         return NtStatus::INVALID_PARAMETER.raw();
     }
-    let hwq_h = hwq.handle;
-    let family = ctx
-        .adapter
-        .identity
-        .map_or(ArchFamily::Blackwell2, |id| id.arch_family);
+    // The ordinary direct descriptor reads P+388 as well as P+0 and
+    // P+f0. Never dereference an unbounded private block. The translated
+    // input has a different layout and requires a separate provider.
+    if arg.dma_buffer_private_data_size < 0x38c {
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
     let _guard = unsafe { ctx.state_lock.lock_raise_to_dpc() };
-    let res = ctx.wddm_state.submit_gpfifo_work(
-        family,
-        hwq_h,
-        0,
+    let Some((lane, class)) = ctx.wddm_state.queue_submission_owner(hwq.handle) else {
+        return NtStatus::INVALID_PARAMETER.raw();
+    };
+    if !scheduler::hw_queue::direct(ctx.platform.os.build, arg.flags, class) {
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
+    // SAFETY: WDDM retains the resident private block throughout this
+    // DDI. Each accessed DWORD is within the checked length.
+    let private = arg.dma_buffer_private_data.cast::<u8>();
+    let word = |offset: usize| unsafe { private.add(offset).cast::<u32>().read_unaligned() };
+    let kind = word(0);
+    let flags = word(0x388);
+    let Some(descriptor) = scheduler::hw_queue::Descriptor::new(
+        arg.hw_queue_progress_fence_id,
         arg.dma_buffer_virtual_address,
         arg.dma_buffer_size,
-        arg.hw_queue_progress_fence_id as u32,
-        arg.hw_queue_progress_fence_id,
-        true,
-        Some(&mut ctx.bar0_map),
-    );
-    match res {
-        Ok(_) => NtStatus::SUCCESS.raw(),
-        Err(e) => NtStatus::from_nv_status(e).raw(),
+        kind,
+        flags,
+    ) else {
+        return NtStatus::INVALID_PARAMETER.raw();
+    };
+    // 140de3ddc..3e68 normalizes backend failures. Without an H or a
+    // matching service, never ring BAR0 using the wrapper's handle.
+    let Some(channel) = hwq.channel.as_ref() else {
+        return NtStatus::INVALID_PARAMETER.raw();
+    };
+    if scheduler::hw_queue::blocked(channel.flags_360, channel.pending_320)
+        || word(0xf0) != 0
+        || flags & 0x808 != 0
+    {
+        return NtStatus::INVALID_PARAMETER.raw();
     }
+    let result = (channel.submit)(hwq, lane, descriptor);
+    if result < 0 {
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
+    ctx.wddm_state
+        .record_hw_submission(hwq.handle, descriptor.progress);
+    result
 }
 
 // 14190dce9..dda1. Type 0 enters the paging manager directly, without

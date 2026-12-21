@@ -11,8 +11,6 @@ pub mod present;
 pub mod publication;
 pub mod queue;
 
-use crate::channels::{GpEntry, HostFormat};
-use crate::fifo;
 use crate::gpu::chip_arch::ArchFamily;
 use crate::gpu::rc_watchdog::RcWatchdog;
 use crate::gpu::sync_timeline::SyncTimeline;
@@ -1131,7 +1129,6 @@ pub struct WddmHwQueueEntry {
     pub context_handle: u32,
     pub progress_fence_gpu_va: u64,
     pub last_progress_fence: u64,
-    pub last_gp_entry: u64,
     pub submissions: u64,
 }
 
@@ -1144,7 +1141,6 @@ impl WddmHwQueueEntry {
             context_handle: 0,
             progress_fence_gpu_va: 0,
             last_progress_fence: 0,
-            last_gp_entry: 0,
             submissions: 0,
         }
     }
@@ -1325,7 +1321,6 @@ pub struct WddmState {
     pub interrupts_notified: u64,
     pub dpcs_completed: u64,
     pub last_completed_fence: u32,
-    pub last_doorbell_token: u32,
     pub watchdog: RcWatchdog,
     pub sync_timeline: SyncTimeline,
     devices: [WddmDeviceEntry; MAX_WDDM_DEVICES],
@@ -1359,7 +1354,6 @@ impl WddmState {
             interrupts_notified: 0,
             dpcs_completed: 0,
             last_completed_fence: 0,
-            last_doorbell_token: 0,
             watchdog: RcWatchdog::new(),
             sync_timeline: SyncTimeline::new(),
             devices: [WddmDeviceEntry::empty(); MAX_WDDM_DEVICES],
@@ -2070,7 +2064,6 @@ impl WddmState {
             context_handle,
             progress_fence_gpu_va,
             last_progress_fence: 0,
-            last_gp_entry: 0,
             submissions: 0,
         };
         Ok(handle)
@@ -2079,12 +2072,16 @@ impl WddmState {
     /// Queue and parent are looked up under the same adapter lock. Reusing
     /// the parent's slot does not make the old queue a child of its replacement.
     pub fn hw_queue_context(&self, queue: u32) -> Option<u32> {
+        self.hw_queue_parent(queue).map(|c| c.handle)
+    }
+
+    fn hw_queue_parent(&self, queue: u32) -> Option<&WddmContextEntry> {
         let owner = self
             .hw_queues
             .iter()
             .find(|q| q.in_use && q.handle == queue)?
             .context_handle;
-        self.context_policy(owner).map(|_| owner)
+        self.contexts.iter().find(|c| c.in_use && c.handle == owner)
     }
 
     /// Destroys a WDDM 2.4 Hardware Queue (`DxgkDdiDestroyHwQueue`).
@@ -2108,55 +2105,34 @@ impl WddmState {
         }
     }
 
-    /// Record a requested GP entry and optional doorbell. Neither step
-    /// establishes that the GPU has executed the command or signaled a fence.
-    #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
-    pub fn submit_gpfifo_work(
-        &mut self,
-        family: ArchFamily,
-        context_or_queue: u32,
-        node_ordinal: u32,
-        dma_va: u64,
-        dma_bytes: u32,
-        fence_id: u32,
-        monitored_value: u64,
-        is_hw_queue: bool,
-        mmio: Option<&mut impl MmioAccess>,
-    ) -> Result<u64, NvStatus> {
-        let seg_base = dma_va & !((1u64 << 40) - 1);
-        let fmt = HostFormat::for_family(family, seg_base);
-        let entry = if dma_va != 0 && dma_bytes >= 4 {
-            GpEntry::encode(fmt, dma_va, dma_bytes, false)
-                .map_err(|_| NvStatus::INVALID_ARGUMENT)?
-        } else {
-            GpEntry::NOP
-        };
+    /// Resolve C and Q under the adapter lock. A recycled context slot
+    /// never authorizes work for its former child. The single physical
+    /// adapter profile has D+C2C bit 7 clear (1418d9c81).
+    pub fn queue_submission_owner(
+        &self,
+        queue: u32,
+    ) -> Option<(crate::scheduler::hw_queue::Lane, u32)> {
+        let c = self.hw_queue_parent(queue)?;
+        let lane = crate::scheduler::hw_queue::Lane::new(
+            c.node_ordinal,
+            c.engine_affinity.trailing_zeros(),
+            0,
+        );
+        Some((lane, c.policy.class))
+    }
 
-        if is_hw_queue {
-            if let Some(q) = self
-                .hw_queues
-                .iter_mut()
-                .find(|q| q.in_use && q.handle == context_or_queue)
-            {
-                q.last_gp_entry = entry.0;
-                q.last_progress_fence = monitored_value;
-                q.submissions = q.submissions.saturating_add(1);
-            }
+    /// Submission statistics belong to an accepted descriptor. No
+    /// engine register, timeline or interrupt is touched here.
+    pub fn record_hw_submission(&mut self, queue: u32, progress: u64) {
+        if let Some(q) = self
+            .hw_queues
+            .iter_mut()
+            .find(|q| q.in_use && q.handle == queue)
+        {
+            q.last_progress_fence = progress;
+            q.submissions = q.submissions.saturating_add(1);
             self.hw_queue_submissions = self.hw_queue_submissions.saturating_add(1);
-        } else {
-            let _ = self.submit_command(context_or_queue, fence_id, true);
         }
-
-        if let Some(io) = mmio {
-            self.last_doorbell_token = fifo::ring_channel_doorbell(
-                io,
-                (node_ordinal & 0xffff) as u16,
-                (context_or_queue & 0x0fff) as u16,
-            );
-        }
-
-        Ok(entry.0)
     }
 
     /// Pops the next pending fence interrupt for `DxgkDdiInterruptRoutine` -> `DxgkCbNotifyInterrupt`.
@@ -3409,43 +3385,20 @@ mod tests {
             assert_eq!(pte.address, 0x0080_0000 + (i as u64) * K4);
         }
 
-        // 4. Context + HwQueue + SubmitCommandVirtual & SubmitCommandToHwQueue doorbell kick
+        // 4. Independent virtual and hardware queue bookkeeping.
         let ctx = st.create_context(dev, 1, 1).unwrap();
-        let hwq = st.create_hw_queue(ctx, gpu_va).unwrap();
+        let queue_ctx = st.create_context(dev, 2, 1).unwrap();
+        let hwq = st.create_hw_queue(queue_ctx, gpu_va).unwrap();
         assert!(!st.sync_timeline.register_waiter(100, 0xBEEF).unwrap());
         let waiting = st.sync_timeline;
-        let gp_virt = st
-            .submit_gpfifo_work(
-                ArchFamily::Blackwell2,
-                ctx,
-                1,
-                gpu_va,
-                0x100,
-                77,
-                0,
-                false,
-                Some(&mut bar0),
-            )
-            .unwrap();
-        assert_ne!(gp_virt, 0);
-        assert_eq!(bar0.doorbell, (1 << 16) | (ctx & 0x0fff));
-
+        assert_eq!(st.submit_command(ctx, 77, true), NvStatus::OK);
         assert_eq!(st.sync_timeline, waiting);
         assert_eq!(st.take_pending_interrupt(), None);
-        let gp_hwq = st
-            .submit_gpfifo_work(
-                ArchFamily::Blackwell2,
-                hwq,
-                2,
-                gpu_va,
-                0x200,
-                0,
-                100,
-                true,
-                Some(&mut bar0),
-            )
-            .unwrap();
-        assert_ne!(gp_hwq, 0);
+        let (lane, _) = st.queue_submission_owner(hwq).unwrap();
+        assert_eq!((lane.node, lane.engine), (2, 0));
+        st.record_hw_submission(hwq, 100);
+        assert_eq!(st.hw_queue_submissions, 1);
+        assert_eq!(bar0.doorbell, 0);
         assert_eq!(st.sync_timeline, waiting);
         assert_eq!(st.take_pending_interrupt(), None);
         assert_eq!(st.last_completed_fence, 0);

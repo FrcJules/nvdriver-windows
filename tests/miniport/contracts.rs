@@ -322,6 +322,201 @@ fn queue_allocation_failure_clears_handle_and_releases_reservation() {
 }
 
 #[test]
+fn hardware_submit_never_rings_for_a_bad_type_or_an_unbound_queue() {
+    use nv_win_abi::wddm::PciResourceBar;
+    use nv_win_core::{fifo::NV_USERMODE_NOTIFY_CHANNEL_PENDING as DOORBELL, gpu::MmioAccess};
+    with_adapter(|ctx| {
+        // Backing storage is the test host's pool. No real MMIO.
+        let bar = PciResourceBar {
+            physical_address: 0x10000,
+            size: 0x820000,
+            ..Default::default()
+        };
+        ctx.bar0_map = unsafe { MappedBar0::map(bar) }.unwrap();
+        let mut c = context(ctx);
+        let device = ctx.wddm_state.create_device(0).unwrap();
+        c.handle = ctx.wddm_state.create_context(device, 2, 1).unwrap();
+        c.node_ordinal = 2;
+        let owner = from_mut(&mut c).cast();
+        let mut q: DxgkArgCreateHwQueue = unsafe { core::mem::zeroed() };
+        assert_eq!(unsafe { dxgk_ddi_create_hw_queue(owner, &mut q) }, 0);
+        for kind in [0u32, 5, 6, 7, u32::MAX] {
+            let mut private = [0u32; 0x590 / 4];
+            private[0] = kind;
+            let before = private;
+            let mut args: DxgkArgSubmitCommandToHwQueue = unsafe { core::mem::zeroed() };
+            args.h_hw_queue = q.h_hw_queue;
+            args.dma_buffer_private_data = private.as_mut_ptr().cast();
+            args.dma_buffer_private_data_size = 0x590;
+            args.dma_buffer_virtual_address = 0x1_8000_0000;
+            args.dma_buffer_size = 264;
+            args.flags = 1;
+            ctx.platform.os.build = 26100;
+            args.hw_queue_progress_fence_id = 0x1_0000_0002;
+            ctx.bar0_map.write32(DOORBELL, 0xa5a5_a5a5);
+            let status =
+                unsafe { dxgk_ddi_submit_command_to_hw_queue(from_mut(ctx).cast(), &args) };
+            assert_eq!(
+                (
+                    status,
+                    ctx.bar0_map.read32(DOORBELL),
+                    ctx.wddm_state.hw_queue_submissions
+                ),
+                (NtStatus::INVALID_PARAMETER.raw(), 0xa5a5_a5a5, 0)
+            );
+            assert_eq!(private, before);
+            assert!(ctx.wddm_state.take_pending_interrupt().is_none());
+        }
+        assert_eq!(unsafe { dxgk_ddi_destroy_hw_queue(q.h_hw_queue) }, 0);
+        unsafe { ctx.bar0_map.unmap() };
+    });
+}
+
+#[test]
+fn hardware_submit_passes_the_full_progress_to_the_matching_channel_only() {
+    use nv_win_abi::NvStatus;
+    use nv_win_core::scheduler::{
+        hw_queue::{Descriptor, Lane, Output},
+        push::{Buffer, Writer},
+        ring::{Controller, Event, Get, Ring},
+    };
+    #[derive(Default)]
+    struct Capture {
+        put: u32,
+        count: u32,
+        control: bool,
+        row: Option<Descriptor>,
+    }
+    impl Controller for Capture {
+        fn sample(&mut self, _: Get) -> u32 {
+            0
+        }
+        fn issue(&mut self, e: Event) {
+            match e {
+                Event::Put(index) => self.put = index,
+                Event::Slot(_, _) => self.count += 1,
+                _ => (),
+            }
+        }
+    }
+    impl Writer for Capture {
+        fn reservation_warning(&mut self) {}
+        fn write(&mut self, _: u32, words: &[u32]) {
+            self.control = words == [0x20018000, 0x9876];
+        }
+    }
+    impl Output for Capture {
+        fn record(&mut self, d: Descriptor) {
+            self.row = Some(d);
+        }
+    }
+    static CALLS: AtomicU32 = AtomicU32::new(0);
+    fn endpoint(_: &WddmHwQueueWrapper, lane: Lane, d: Descriptor) -> i32 {
+        CALLS.fetch_add(1, Ordering::Relaxed);
+        if d.kind == 5 {
+            return NtStatus::INSUFFICIENT_RESOURCES.raw();
+        }
+        if lane != (Lane { node: 2, engine: 0 })
+            || d.progress != 0x1_0000_0002
+            || d.flags != 16
+            || d.bytes != 264
+            || d.address != 0x1_8000_0000
+        {
+            return -1;
+        }
+        let mut io = Capture::default();
+        let mut ring = Ring::new(0xed, 16, 3, 3, 12, true).unwrap();
+        let mut pb = Buffer::new(0x7543201000, 96, 4, 3, 0).unwrap();
+        let mut issue = d.begin(Some(0x9876)).unwrap();
+        if issue.advance(&mut pb, &mut ring, &mut io).is_err()
+            || !io.control
+            || io.count != 3
+            || io.put != 6
+            || io.row
+                != Some(Descriptor {
+                    first: 4,
+                    last: 4,
+                    ..d
+                })
+        {
+            return -1;
+        }
+        0x103
+    }
+    with_adapter(|ctx| {
+        ctx.platform.os.build = 26100;
+        let mut c = context(ctx);
+        let device = ctx.wddm_state.create_device(0).unwrap();
+        c.handle = ctx.wddm_state.create_context(device, 2, 1).unwrap();
+        c.node_ordinal = 2;
+        let mut q: DxgkArgCreateHwQueue = unsafe { core::mem::zeroed() };
+        assert_eq!(
+            unsafe { dxgk_ddi_create_hw_queue(from_mut(&mut c).cast(), &mut q) },
+            0
+        );
+        // This endpoint owns synthetic GP/PB storage for exactly this test.
+        unsafe {
+            (*q.h_hw_queue.cast::<WddmHwQueueWrapper>()).channel = Some(QueueChannel {
+                flags_360: 0x8000,
+                pending_320: 1,
+                submit: endpoint,
+            });
+        }
+        let mut private = [0u32; 0x590 / 4];
+        private[0x388 / 4] = 0x20;
+        let mut a: DxgkArgSubmitCommandToHwQueue = unsafe { core::mem::zeroed() };
+        a.h_hw_queue = q.h_hw_queue;
+        a.dma_buffer_private_data = private.as_mut_ptr().cast();
+        a.dma_buffer_virtual_address = 0x1_8000_0000;
+        a.dma_buffer_size = 264;
+        a.flags = 1;
+        a.hw_queue_progress_fence_id = 0x1_0000_0002;
+        let bad = NtStatus::INVALID_PARAMETER.raw();
+        a.dma_buffer_private_data_size = 0x590;
+        assert_eq!(
+            unsafe { dxgk_ddi_submit_command_to_hw_queue(from_mut(ctx).cast(), &a) },
+            bad
+        );
+        assert_eq!(CALLS.load(Ordering::Relaxed), 0);
+        assert_eq!(ctx.wddm_state.hw_queue_submissions, 0);
+        unsafe {
+            (*q.h_hw_queue.cast::<WddmHwQueueWrapper>())
+                .channel
+                .as_mut()
+                .unwrap()
+                .pending_320 = 0;
+        }
+        for (kind, size, expected, calls) in [
+            (6, 0x590, bad, 0),
+            (0, 0x38b, bad, 0),
+            (5, 0x590, bad, 1),
+            (0, 0x590, 0x103, 2),
+        ] {
+            private[0] = kind;
+            a.dma_buffer_private_data_size = size;
+            assert_eq!(
+                unsafe { dxgk_ddi_submit_command_to_hw_queue(from_mut(ctx).cast(), &a) },
+                expected
+            );
+            assert_eq!(CALLS.load(Ordering::Relaxed), calls);
+            assert_eq!(
+                ctx.wddm_state.hw_queue_submissions,
+                u64::from(expected == 0x103)
+            );
+            assert!(ctx.wddm_state.take_pending_interrupt().is_none());
+        }
+        assert_eq!(ctx.wddm_state.destroy_context(c.handle), NvStatus::OK);
+        let _replacement = ctx.wddm_state.create_context(device, 2, 1).unwrap();
+        assert_eq!(
+            unsafe { dxgk_ddi_submit_command_to_hw_queue(from_mut(ctx).cast(), &a) },
+            bad
+        );
+        assert_eq!(CALLS.load(Ordering::Relaxed), 2);
+        assert_eq!(unsafe { dxgk_ddi_destroy_hw_queue(q.h_hw_queue) }, 0);
+    });
+}
+
+#[test]
 fn hardware_submit_rejects_missing_inputs_before_publication() {
     with_adapter(|ctx| {
         let mut queue = WddmHwQueueWrapper {
@@ -331,6 +526,7 @@ fn hardware_submit_rejects_missing_inputs_before_publication() {
             owner: 0,
             fence_cpu_va: AtomicU64::new(0),
             fence_gpu_va: AtomicU64::new(0),
+            channel: None,
         };
         let mut private = [0u64; 0x590 / 8];
         for missing in 0..4 {
@@ -351,12 +547,8 @@ fn hardware_submit_rejects_missing_inputs_before_publication() {
             a.hw_queue_progress_fence_id = 0x1_0000_0001;
             let status = unsafe { dxgk_ddi_submit_command_to_hw_queue(from_mut(ctx).cast(), &a) };
             assert_eq!(
-                (
-                    status,
-                    ctx.wddm_state.hw_queue_submissions,
-                    ctx.wddm_state.last_doorbell_token
-                ),
-                (NtStatus::INVALID_PARAMETER.raw(), 0, 0),
+                (status, ctx.wddm_state.hw_queue_submissions),
+                (NtStatus::INVALID_PARAMETER.raw(), 0),
                 "missing {missing}"
             );
             assert!(ctx.wddm_state.take_pending_interrupt().is_none());

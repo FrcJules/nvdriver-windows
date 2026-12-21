@@ -7,6 +7,7 @@ pub mod copy;
 pub mod dependency;
 pub mod dpc;
 pub mod geometry;
+pub mod hw_queue;
 pub mod indexed;
 pub mod indices;
 pub mod matrix;
