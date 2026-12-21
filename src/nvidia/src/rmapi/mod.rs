@@ -1898,24 +1898,27 @@ pub fn fill_umdriver_private_with_inventory(
         } else {
             true
         };
-        if out.len() >= 0x6ff3 && graphics {
+        if out.len() >= GrZcullSection::END && graphics {
             // Exact NV2080_CTRL_GR_GET_ZCULL_INFO_PARAMS order verified in nvwgf2umx.dll (+0xac6d2b)
             // and live on GB202 (controls.rs GB202_ZCULL_INFO):
-            let zcull_fields: [(usize, u32); 10] = [
-                (0x6fcb, 0x0550), // widthAlignPixels (1360)
-                (0x6fcf, 0x0020), // heightAlignPixels (32)
-                (0x6fd3, 0x2a80), // pixelSquaresByAliquots (10880)
-                (0x6fd7, 0x1400), // aliquotTotal (5120)
-                (0x6fdb, 0x0160), // zcullRegionByteMultiplier (352)
-                (0x6fdf, 0x0180), // zcullRegionHeaderSize (384)
-                (0x6fe3, 0x0900), // zcullSubregionHeaderSize (2304)
-                (0x6fe7, 0x0010), // subregionCount (16)
-                (0x6feb, 0x0550), // subregionWidthAlignPixels (1360)
-                (0x6fef, 0x0040), // subregionHeightAlignPixels (64)
+            const GB202_ZCULL_SLOT0: [u32; 10] = [
+                0x0550, // widthAlignPixels (1360)
+                0x0020, // heightAlignPixels (32)
+                0x2a80, // pixelSquaresByAliquots (10880)
+                0x1400, // aliquotTotal (5120)
+                0x0160, // zcullRegionByteMultiplier (352)
+                0x0180, // zcullRegionHeaderSize (384)
+                0x0900, // zcullSubregionHeaderSize (2304)
+                0x0010, // subregionCount (16)
+                0x0550, // subregionWidthAlignPixels (1360)
+                0x0040, // subregionHeightAlignPixels (64)
             ];
-            for (off, val) in zcull_fields {
-                out[off..off + 4].copy_from_slice(&val.to_le_bytes());
+            let _ = GrZcullSection {
+                header_3b40: 0,
+                header_3b44: 0,
+                subdevice_count: 1,
             }
+            .write(out, |i| (i == 0).then_some(GB202_ZCULL_SLOT0));
         }
         if out.len() >= 0x7803 {
             write_node_table(&mut out[0x7327..0x7803]);
@@ -2491,6 +2494,116 @@ pub fn fill_segment_header(out: &mut [u8]) -> Result<(), NvStatus> {
 /// 621.01 141956cad..141956daf (A24) and 141957045..141957075 (A26).
 /// Writes the four QWORD memory sizes at +b968/+b970/+b978/+b980 and
 /// projects their low DWORDs into +bcc4/+bcc8/+bccc/+bcd0 without saturation.
+/// 621.01 UMDRIVERPRIVATE A12 (`141955c60`): GR context header (`+0x6fc3`,
+/// `+0x6fc7`) and up to 8 ZCULL slots (`+0x6fcb + 0x28*i`, `0x2080_1206`).
+/// Zero-fills the entire `0x148`-byte region `[+0x6fc3, +0x710b)`, writes both
+/// cached header DWORDs unconditionally before checking `subdevice_count`, and
+/// continues across per-slot query failures with sticky `INSUFFICIENT_RESOURCES`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GrZcullSection {
+    pub header_3b40: u32,
+    pub header_3b44: u32,
+    pub subdevice_count: u32,
+}
+
+impl GrZcullSection {
+    pub const START: usize = 0x6fc3;
+    pub const SIZE: usize = 0x148;
+    pub const END: usize = Self::START + Self::SIZE; // 0x710b
+    pub const SLOTS_START: usize = 0x6fcb;
+    pub const SLOT_STRIDE: usize = 0x28;
+    pub const MAX_SLOTS: usize = 8;
+
+    pub fn write(
+        self,
+        out: &mut [u8],
+        mut query: impl FnMut(usize) -> Option<[u32; 10]>,
+    ) -> Result<(), NvStatus> {
+        if out.len() < Self::END {
+            return Err(NvStatus::INVALID_ARGUMENT);
+        }
+        out[Self::START..Self::END].fill(0);
+        out[0x6fc3..0x6fc7].copy_from_slice(&self.header_3b40.to_le_bytes());
+        out[0x6fc7..0x6fcb].copy_from_slice(&self.header_3b44.to_le_bytes());
+        let mut status = Ok(());
+        let count = (self.subdevice_count as usize).min(Self::MAX_SLOTS);
+        for i in 0..count {
+            if let Some(words) = query(i) {
+                let base = Self::SLOTS_START + i * Self::SLOT_STRIDE;
+                for (w, val) in words.iter().enumerate() {
+                    let off = base + w * 4;
+                    out[off..off + 4].copy_from_slice(&val.to_le_bytes());
+                }
+            } else {
+                status = Err(NvStatus::INSUFFICIENT_RESOURCES);
+            }
+        }
+        status
+    }
+}
+
+/// 621.01 UMDRIVERPRIVATE A32 (`1419564e6..526`): normalized DWORD adapter
+/// flags at `+0xccd4` and `+0xccd8` from capability bit 68 (second QWORD bit 4)
+/// and `adapter+0x1224a`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AdapterFeatureFlags {
+    /// Capability bit 68 (`(cap_qword1 >> 4) & 1 != 0`).
+    pub cap68: bool,
+    /// `adapter+0x1224a` secondary gate for `+0xccd8`.
+    pub flag_1224a: bool,
+}
+
+impl AdapterFeatureFlags {
+    pub const fn pair(self) -> (u32, u32) {
+        let ccd4 = if self.cap68 { 1 } else { 0 };
+        let ccd8 = if self.flag_1224a && self.cap68 { 1 } else { 0 };
+        (ccd4, ccd8)
+    }
+
+    pub fn write(self, out: &mut [u8]) {
+        if out.len() < UMDRIVERPRIVATE_SIZE_621 {
+            return;
+        }
+        let (ccd4, ccd8) = self.pair();
+        out[0xccd4..0xccd8].copy_from_slice(&ccd4.to_le_bytes());
+        out[0xccd8..0xccdc].copy_from_slice(&ccd8.to_le_bytes());
+    }
+}
+
+/// 621.01 UMDRIVERPRIVATE A14 (`14195775e..875`): conditional pair at
+/// `+0x731f` and `+0x7323` preceding the node table (`+0x7327`). Uses cached
+/// `adapter+0x21130` when global bit 2, `out+0x14 != 0`, and `v2a8()` all hold;
+/// otherwise falls back to RM `0x2080_0102` (`+8`/`+0x10`) and preserves
+/// initialized zeros on RM failure without failing the outer reply.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PreNodePair {
+    pub global_bit2: bool,
+    pub out_plus14_nonzero: bool,
+    pub v2a8_ready: bool,
+    pub cached_21130: u64,
+}
+
+impl PreNodePair {
+    pub const fn uses_cache(self) -> bool {
+        self.global_bit2 && self.out_plus14_nonzero && self.v2a8_ready
+    }
+
+    pub fn write(self, out: &mut [u8], rm_20800102: impl FnOnce() -> Option<(u32, u32)>) {
+        if out.len() < 0x7327 {
+            return;
+        }
+        let pair = if self.uses_cache() {
+            Some((self.cached_21130 as u32, (self.cached_21130 >> 32) as u32))
+        } else {
+            rm_20800102()
+        };
+        if let Some((lo, hi)) = pair {
+            out[0x731f..0x7323].copy_from_slice(&lo.to_le_bytes());
+            out[0x7323..0x7327].copy_from_slice(&hi.to_le_bytes());
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MemorySizes {
     pub local_total: u64,
@@ -5120,6 +5233,159 @@ mod tests {
             ArchFamily::Rubin,
         ] {
             assert_eq!(clocks(Some(mk(family))), (0, 0, 0), "{family:?}");
+        }
+    }
+
+    #[test]
+    fn gr_zcull_section_clears_bounds_writes_header_and_continues_after_slot_failure() {
+        let mut out = vec![0xa5u8; UMDRIVERPRIVATE_SIZE_621];
+        let mut calls = 0usize;
+        assert_eq!(
+            GrZcullSection {
+                header_3b40: 0x1122_3344,
+                header_3b44: 0x5566_7788,
+                subdevice_count: 0,
+            }
+            .write(&mut out, |_| {
+                calls += 1;
+                Some([1; 10])
+            }),
+            Ok(())
+        );
+        assert_eq!(calls, 0);
+        // Neighbors outside [0x6fc3, 0x710b) untouched.
+        assert_eq!(out[GrZcullSection::START - 1], 0xa5);
+        assert_eq!(out[GrZcullSection::END], 0xa5);
+        assert_eq!(
+            u32::from_le_bytes(out[0x6fc3..0x6fc7].try_into().unwrap()),
+            0x1122_3344
+        );
+        assert_eq!(
+            u32::from_le_bytes(out[0x6fc7..0x6fcb].try_into().unwrap()),
+            0x5566_7788
+        );
+        assert!(out[GrZcullSection::SLOTS_START..GrZcullSection::END]
+            .iter()
+            .all(|&b| b == 0));
+
+        // Partial failure on slot 1: sticky INSUFFICIENT_RESOURCES, slot 2 still queried and written.
+        let mut visited = [false; 3];
+        let res = GrZcullSection {
+            header_3b40: 0xaaaa_0001,
+            header_3b44: 0xbbbb_0002,
+            subdevice_count: 3,
+        }
+        .write(&mut out, |i| {
+            visited[i] = true;
+            match i {
+                0 => Some([0x10; 10]),
+                1 => None,
+                2 => Some([0x30; 10]),
+                _ => None,
+            }
+        });
+        assert_eq!(res, Err(NvStatus::INSUFFICIENT_RESOURCES));
+        assert_eq!(visited, [true, true, true]);
+        assert_eq!(
+            u32::from_le_bytes(out[0x6fc3..0x6fc7].try_into().unwrap()),
+            0xaaaa_0001
+        );
+        assert_eq!(
+            u32::from_le_bytes(out[0x6fc7..0x6fcb].try_into().unwrap()),
+            0xbbbb_0002
+        );
+        assert_eq!(
+            u32::from_le_bytes(out[0x6fcb..0x6fcf].try_into().unwrap()),
+            0x10
+        );
+        assert!(out[0x6fcb + 0x28..0x6fcb + 0x50].iter().all(|&b| b == 0));
+        assert_eq!(
+            u32::from_le_bytes(out[0x6fcb + 0x50..0x6fcb + 0x54].try_into().unwrap()),
+            0x30
+        );
+    }
+
+    #[test]
+    fn adapter_feature_flags_and_pre_node_pair_match_a32_and_a14_truth_tables() {
+        for cap68 in [false, true] {
+            for flag_1224a in [false, true] {
+                let mut out = vec![0xffu8; UMDRIVERPRIVATE_SIZE_621];
+                AdapterFeatureFlags { cap68, flag_1224a }.write(&mut out);
+                let ccd4 = u32::from_le_bytes(out[0xccd4..0xccd8].try_into().unwrap());
+                let ccd8 = u32::from_le_bytes(out[0xccd8..0xccdc].try_into().unwrap());
+                assert_eq!(ccd4, u32::from(cap68));
+                assert_eq!(ccd8, u32::from(cap68 && flag_1224a));
+            }
+        }
+
+        // A14 cached path: skips RM fallback and writes +731f / +7323 without touching +731b.
+        let mut out = vec![0u8; UMDRIVERPRIVATE_SIZE_621];
+        out[0x731b..0x731f].copy_from_slice(&0xdead_beefu32.to_le_bytes());
+        let mut rm_called = false;
+        PreNodePair {
+            global_bit2: true,
+            out_plus14_nonzero: true,
+            v2a8_ready: true,
+            cached_21130: 0x2222_3333_4444_5555,
+        }
+        .write(&mut out, || {
+            rm_called = true;
+            Some((1, 2))
+        });
+        assert!(!rm_called);
+        assert_eq!(
+            u32::from_le_bytes(out[0x731b..0x731f].try_into().unwrap()),
+            0xdead_beef
+        );
+        assert_eq!(
+            u32::from_le_bytes(out[0x731f..0x7323].try_into().unwrap()),
+            0x4444_5555
+        );
+        assert_eq!(
+            u32::from_le_bytes(out[0x7323..0x7327].try_into().unwrap()),
+            0x2222_3333
+        );
+
+        // A14 RM fallback success and failure (each missing gate forces RM fallback).
+        for (g, p14, v2a8) in [
+            (false, true, true),
+            (true, false, true),
+            (true, true, false),
+        ] {
+            let mut out = vec![0u8; UMDRIVERPRIVATE_SIZE_621];
+            PreNodePair {
+                global_bit2: g,
+                out_plus14_nonzero: p14,
+                v2a8_ready: v2a8,
+                cached_21130: 0x9999_8888_7777_6666,
+            }
+            .write(&mut out, || Some((0xaaaa_1111, 0xbbbb_2222)));
+            assert_eq!(
+                u32::from_le_bytes(out[0x731f..0x7323].try_into().unwrap()),
+                0xaaaa_1111
+            );
+            assert_eq!(
+                u32::from_le_bytes(out[0x7323..0x7327].try_into().unwrap()),
+                0xbbbb_2222
+            );
+
+            // RM failure preserves initialized zero.
+            let mut zero_out = vec![0u8; UMDRIVERPRIVATE_SIZE_621];
+            PreNodePair {
+                global_bit2: g,
+                out_plus14_nonzero: p14,
+                v2a8_ready: v2a8,
+                cached_21130: 0x9999_8888_7777_6666,
+            }
+            .write(&mut zero_out, || None);
+            assert_eq!(
+                u32::from_le_bytes(zero_out[0x731f..0x7323].try_into().unwrap()),
+                0
+            );
+            assert_eq!(
+                u32::from_le_bytes(zero_out[0x7323..0x7327].try_into().unwrap()),
+                0
+            );
         }
     }
 }
