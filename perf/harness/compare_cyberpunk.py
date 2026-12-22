@@ -17,6 +17,8 @@ from statistics import median
 
 TIMINGS = {"averageFps", "maxFps", "minFps", "time", "frameNumber"}
 ADAPTER = {"gpuName", "gpuMemory", "gpuDriverVersion"}
+# Stock reference drivers measured so far, as the game reports them.
+STOCK_VERSIONS = ("62101", "62147")
 # The input reports must come from the same suite, VM and graphics preset.
 SUITE = {
     "benchmarkName": r"base\streaming\test\benchmark\benchmark.gamedef",
@@ -133,9 +135,9 @@ def compare(stock, candidate):
         require(not changed, f"unequal settings {sorted(changed)}")
     reference, port = summarize(stock), summarize(candidate)
     require(reference["driver"]["gpuName"] == "NVIDIA GeForce RTX 5090" and
-            "62101" in reference["driver"]["gpuDriverVersion"] and
+            any(v in reference["driver"]["gpuDriverVersion"] for v in STOCK_VERSIONS) and
             port["driver"]["gpuName"].endswith(" (nvdriver-windows)"),
-            "expected stock 621.01 followed by nvdriver-windows")
+            "expected stock 621.01 or 621.47 followed by nvdriver-windows")
     repeat = max(reference["spread_percent"], port["spread_percent"]) > 10
     return {
         "matched_fields": len(runs[0].settings),
