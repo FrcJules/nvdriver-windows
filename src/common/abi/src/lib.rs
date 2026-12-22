@@ -113,6 +113,33 @@ impl NtStatus {
 /// Windows target driver version string (aligned with 621.47 R620 primary baseline).
 pub const DRIVER_VERSION: &[u8] = b"621.47";
 
+/// `FILEVERSION` of the kernel driver: `32.0.16.2147` for `621.47`, as on the stock file.
+///
+/// dxgkrnl returns it for `KMTQAITYPE_KMD_DRIVER_VERSION`, and NVML shows its last five digits as
+/// the driver version.
+pub const KMD_FILE_VERSION: [u16; 4] = kmd_file_version(DRIVER_VERSION);
+
+const fn kmd_file_version(version: &[u8]) -> [u16; 4] {
+    assert!(version.len() == 6 && version[3] == b'.');
+    let mut digits = [0; 6];
+    let mut i = 0;
+    while i < 6 {
+        if i != 3 {
+            assert!(version[i].is_ascii_digit());
+            digits[i] = (version[i] - b'0') as u16;
+        }
+        i += 1;
+    }
+    let [_, tens, ones, _, tenths, hundredths] = digits;
+    // 621.47 -> 6|2147: the first digit follows the 1 of the third field.
+    [
+        32,
+        0,
+        10 + digits[0],
+        tens * 1000 + ones * 100 + tenths * 10 + hundredths,
+    ]
+}
+
 /// PCI location and device identity (layout-compatible with `nv-rs-abi::PciInfo`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(C)]
@@ -283,6 +310,13 @@ impl Wire for RmFree {
 mod tests {
     use super::*;
     use core::mem::{align_of, offset_of, size_of};
+
+    #[test]
+    fn kmd_file_version_is_the_stock_one() {
+        assert_eq!(kmd_file_version(b"621.47"), [32, 0, 16, 2147]);
+        assert_eq!(kmd_file_version(b"560.94"), [32, 0, 15, 6094]);
+        assert_eq!(kmd_file_version(DRIVER_VERSION), KMD_FILE_VERSION);
+    }
 
     #[test]
     fn rm_wire_layouts_match_nvdriver() {

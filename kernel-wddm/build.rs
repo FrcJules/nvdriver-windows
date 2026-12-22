@@ -64,8 +64,9 @@ fn compile_version_resource(out_dir: &Path) -> Option<PathBuf> {
     let rc_path = out_dir.join("nvdriver_wddm_ver.rc");
     let res_path = out_dir.join("nvdriver_wddm_ver.res");
     // Embed VS_VERSION_INFO so dxgkrnl KMTQAITYPE_KMD_DRIVER_VERSION (0x31)
-    // reports 20.0.16.2171 -> NVML formats KMD Version as 621.49.
-    let rc_src = "1 VERSIONINFO\r\nFILEVERSION 20,0,16,2171\r\nPRODUCTVERSION 20,0,16,2171\r\nFILEFLAGSMASK 0x3fL\r\nFILEFLAGS 0x0L\r\nFILEOS 0x40004L\r\nFILETYPE 0x3L\r\nFILESUBTYPE 0x7L\r\nBEGIN\r\n    BLOCK \"StringFileInfo\"\r\n    BEGIN\r\n        BLOCK \"040904b0\"\r\n        BEGIN\r\n            VALUE \"CompanyName\", \"nvdriver\"\r\n            VALUE \"FileDescription\", \"nvdriver-windows WDDM Kernel Mode Driver\"\r\n            VALUE \"FileVersion\", \"20.0.16.2171\"\r\n            VALUE \"InternalName\", \"nvdriver_wddm.sys\"\r\n            VALUE \"OriginalFilename\", \"nvdriver_wddm.sys\"\r\n            VALUE \"ProductName\", \"nvdriver-windows\"\r\n            VALUE \"ProductVersion\", \"20.0.16.2171\"\r\n        END\r\n    END\r\n    BLOCK \"VarFileInfo\"\r\n    BEGIN\r\n        VALUE \"Translation\", 0x0409, 1200\r\n    END\r\nEND\r\n";
+    // reports the version of the matching stock driver -> NVML formats KMD Version as 621.47.
+    let [a, b, c, d] = nv_win_abi::KMD_FILE_VERSION;
+    let rc_src = format!("1 VERSIONINFO\r\nFILEVERSION {a},{b},{c},{d}\r\nPRODUCTVERSION {a},{b},{c},{d}\r\nFILEFLAGSMASK 0x3fL\r\nFILEFLAGS 0x0L\r\nFILEOS 0x40004L\r\nFILETYPE 0x3L\r\nFILESUBTYPE 0x7L\r\nBEGIN\r\n    BLOCK \"StringFileInfo\"\r\n    BEGIN\r\n        BLOCK \"040904b0\"\r\n        BEGIN\r\n            VALUE \"CompanyName\", \"nvdriver\"\r\n            VALUE \"FileDescription\", \"nvdriver-windows WDDM Kernel Mode Driver\"\r\n            VALUE \"FileVersion\", \"{a}.{b}.{c}.{d}\"\r\n            VALUE \"InternalName\", \"nvdriver_wddm.sys\"\r\n            VALUE \"OriginalFilename\", \"nvdriver_wddm.sys\"\r\n            VALUE \"ProductName\", \"nvdriver-windows\"\r\n            VALUE \"ProductVersion\", \"{a}.{b}.{c}.{d}\"\r\n        END\r\n    END\r\n    BLOCK \"VarFileInfo\"\r\n    BEGIN\r\n        VALUE \"Translation\", 0x0409, 1200\r\n    END\r\nEND\r\n");
     std::fs::write(&rc_path, rc_src).ok()?;
     let st = Command::new(rc_exe)
         .arg("/nologo")

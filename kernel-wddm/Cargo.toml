@@ -13,6 +13,9 @@ crate-type = ["cdylib"]
 nv-win-abi = { path = "../src/common/abi" }
 nv-win-core = { path = "../src/nvidia" }
 
+[build-dependencies]
+nv-win-abi = { path = "../src/common/abi" }
+
 [profile.release]
 panic = "abort"
 codegen-units = 1
