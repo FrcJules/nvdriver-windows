@@ -7,7 +7,7 @@ Signature   = "$WINDOWS NT$"
 Class       = Display
 ClassGUID   = {4d36e968-e325-11ce-bfc1-08002be10318}
 Provider    = %ProviderName%
-DriverVer = 12/22/2026,20.0.16.2514
+DriverVer = 12/22/2026,20.0.16.2516
 CatalogFile = nvdriver_wddm.cat
 PnpLockdown = 1
 

@@ -2360,9 +2360,14 @@ impl GspRuntimeSession {
                         // 1404ad0d0 walks the list in host RM. Only a list holding
                         // firmware-owned entries reaches GSP, with those marked.
                         if ch.cmd == nv_win_core::rmapi::gpu_info::CMD && need <= payload.len() {
-                            use nv_win_core::rmapi::gpu_info::{host_pass, Outcome};
+                            use nv_win_core::rmapi::gpu_info::{host_pass, Outcome, Static};
                             let params = &mut payload[RmControlInlineHeader::SIZE..need];
-                            if let Outcome::Done(st) = host_pass(params, self.config.as_bytes()) {
+                            let config = Static::read(self.config.as_bytes());
+                            let outcome = host_pass(params, config, |cmd, word| {
+                                self.forward_rm_control_live(bar0, cmd, word)
+                                    .unwrap_or_else(|e| e)
+                            });
+                            if let Outcome::Done(st) = outcome {
                                 ch.status = st.0;
                                 let _ = ch.encode(&mut payload[..RmControlInlineHeader::SIZE]);
                                 buf[0x2c..0x30]

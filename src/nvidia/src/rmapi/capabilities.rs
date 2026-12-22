@@ -237,6 +237,36 @@ mod tests {
     }
 
     #[test]
+    fn va_caps_without_a_client_describe_the_private_device() {
+        use super::super::RmServer;
+        // nvoglv64 621.47 during vkEnumeratePhysicalDevices: client 0,
+        // Device ff020000h, hVASpace 0.
+        let mut server = RmServer::new();
+        let mut stateless = [0x5a; 0xc0];
+        stateless[0xa4..0xa8].fill(0);
+        let mut buf = stateless;
+        assert_eq!(
+            server.dispatch_control_params(None, 0, 0xff02_0000, 0x0080_1806, &mut buf),
+            NvStatus::OK
+        );
+        assert_eq!(
+            dispatch_rm_control(None, 0x0080_1806, &mut stateless),
+            NvStatus::OK
+        );
+        assert_eq!(buf, stateless);
+        assert_eq!(&buf[0xa8..0xb0], &0x1_0000u64.to_le_bytes());
+        // An explicit selector still has no table to resolve against.
+        let mut buf = [0; 0xc0];
+        buf[0xa4..0xa8].copy_from_slice(&0x1234u32.to_le_bytes());
+        assert_eq!(
+            server
+                .dispatch_control_params(None, 0, 0xff02_0000, 0x0080_1806, &mut buf)
+                .0,
+            0x57
+        );
+    }
+
+    #[test]
     fn va_caps_resolve_handle_by_class_and_client_before_any_write() {
         use super::super::RmServer;
         let mut server = RmServer::new();

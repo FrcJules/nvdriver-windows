@@ -4,6 +4,22 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 2026-12-22 23:10 UTC · 736 · 621.47 Vulkan ICD enumerates the RTX 5090; `vkCreateDevice` still faults (build 20.0.16.2516)
+
+- VM run, `20.0.16.2516` installed in place on `win10` (signed `nvdriver_wddm.sys` SHA-256 `7C100329EF4C7BFE44FD7D5947F7C91BF936DA976C0E66E09F4B840501B3C3AB`, no VM reboot): `vkEnumeratePhysicalDevices` = `VK_SUCCESS`, 1 device, `NVIDIA GeForce RTX 5090`, 10de:2b85, API 1.4.357, driver 621.47, 293 device extensions including `VK_KHR_ray_tracing_pipeline`, `VK_KHR_acceleration_structure`, `VK_KHR_ray_query`. No stock 621.47 extension list exists to diff against.
+- Three controls blocked enumeration, found in order with cdb on `vulkaninfo.exe` (`win32u!NtGdiDdDDIEscape` in/out):
+  1. `0x2080_0102` index `0x3b` -> `0x1f` (build 2514 entry below).
+  2. `0x0080_1806` with `hClient = 0`, object `ff020000h`, `hVASpace = 0` -> `0x57`. Since `a543a86` the control is answered locally and resolved through the owner's client table, which has no entry for the miniport's private Device seed (`14197f032`, flags `38h`). `dispatch_control_params` now answers `0x801806`/`0x80180d` from the adapter identity when `hClient` is 0.
+  3. `0x2080_0102` index `0x45` -> `0x1f`, then index `0x2a` -> `0x1f`. `[D]` `1404ad9e0` stores constant 1. `[D]` `1404adaa5` -> `1404adb27` zeroes a dword, issues physical control `0x2080_0a4c` (4 B) with the internal client and subdevice, stores the returned word, and ends the walk with the control's status on failure. Live GSP-RM answers `0x2080_0a4c` with status 0, value 0.
+- `gpu_info::host_pass` now takes a copied `Static` view and an internal-control callback. Added cases: `0x30/3d/48` zero, `0x1f/36/37/45` one, `0x47` static configuration `+616`, `0x2a` internal control, and firmware-owned `0x08..11`, `0x14..17`, `0x1a`, `0x2e`, `0x32`, `0x39`, `0x3e`, `0x40`.
+- `[V]` 8 `gpu_info` tests, 1 new VA caps test; `tools\validate_all.ps1` 6/6.
+- Open, `vulkaninfo --summary` exits `c0000005` inside `vkCreateDevice` (`nvoglv64+...DrvPresentBuffers+0x143ebf`, `mov [rdx+rdi*8], r14d` with `rdx = 0`). The escapes just before it:
+  - `0x906f_0101` on private channel `ff040000h` for objects `ff1fe026h`, `ff1fe02ch`, `ff1fe01ah` -> `0x57` each. nvdriver has no object table behind those private handles for an `hClient = 0` caller.
+  - `0x0100_007c` and `0x0100_0088` are zero-fill placeholders in `rmapi/mod.rs`. `0x0100_0088` (`0x34` B, object handle at `+20h`, selector 5 at `+30h`) returns escape status 1 with a device handle and 0 without one.
+  - Also failing but survived: `0x2080_012f` (`0x720` B) `0x56`, `0x0080_1b01` `0x56`, `0x2080_2a03` `0x56`, `0x0073_0101`/`0x0073_0102` on `ff0a0000h` `0x56`.
+- Next: REA stock `0x0100_007c`, `0x0100_0088` and the `hClient = 0` `906f0101` path, and record a stock 621.47 `vkCreateDevice` escape transcript, before implementing any of them.
+
+---
 ## 2026-12-22 19:30 UTC · 736 · Host-side `GPU_GET_INFO_V2` walk so the 621.47 Vulkan ICD enumerates the RTX 5090 (build 20.0.16.2514)
 
 - Symptom on `20.0.16.2513` + 621.47 UMD: `vulkaninfo --summary` -> `setup_loader_term_phys_devs: Failed to detect any valid GPUs`, `vkEnumeratePhysicalDevices` = `ERROR_INITIALIZATION_FAILED`. klog showed no escape errors.

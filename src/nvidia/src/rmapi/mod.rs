@@ -978,6 +978,13 @@ impl RmServer {
             controls::cmd::NV0080_CTRL_CMD_DMA_ADV_SCHED_GET_VA_CAPS
                 | controls::cmd::NV0080_CTRL_CMD_DMA_GET_CAPS
         ) {
+            // A KMT escape with no client names the miniport's private Device
+            // (seed ff020000h, 14197f032: flags 38h, base 0, no page selector).
+            // Its objects are not in this table and its implicit space reports
+            // the default lower bound and page.
+            if h_client == 0 {
+                return dma::control(identity, cmd, params, None);
+            }
             return dma::control(identity, cmd, params, Some((self, h_client, h_object)));
         }
         if cmd == channel::GET_CLASS_ENGINE_ID && capabilities::gb202(identity) {
