@@ -4,6 +4,25 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 2026-12-22 · 736 · ZCull context-switch image bound per graphics context (build 20.0.16.2517, pre-flight)
+
+- Correction to the entry below: `0x2080_1207` is `GR_CTXSW_PM_MODE`. The ZCull bind is `0x2080_1208`. The handler ending at `1419124b6` (`141912220`) is escape `0x0100_016d` (dispatch table `1418ca3a4`, index `16Ch`) and issues PM mode, not ZCull.
+- `[O]` stock `32.0.16.2147` (621.47), Steel Nomad started under cdb through an IFEO hook (removed afterwards), `win32u!NtGdiDdDDIEscape` logged from process start to exit, score 14,203 traced and 14,154 untraced: 4 node-0, 1 node-3 and 3 node-4 contexts, 245 escapes, no `0x2080_1207`/`0x2080_1208` control and no `0x0100_016c`/`0x0100_016d`. The UMD does not bind ZCull. Trace: `C:\Temp\agentwork\zc\sn_trace.log`.
+- `[D]` 621.47 `nvlddmkm.sys` (cdb static disassembly):
+  - `1419238e0` runs for virtual contexts (context flag byte `+48h` bit 7) and calls `141923bb0`, `141924140`, `141923d20` in that order.
+  - `141923d20` requires a channel, a graphics engine descriptor (`+4` bit 8, type in mask `1001C00002h`), adapter `+3B40h != 0` and context type `!= 3`. It builds a 50h record with size adapter `+3B40h`, allocates and maps it (`141924450`), and calls `14198d2d0(context, mapping)`. Type-1 contexts publish the record in a per-device slot (`+228h`) that later contexts reuse.
+  - `14198d2d0` takes the address from mapping `+20h` and calls `14198d0e0`.
+  - `14198d0e0` issues `0x2080_1208`, 18h bytes: `+0` context `+B4h`, `+4` context `+120h`, `+8` address, `+10h` 2 when the address is non-zero and 1 otherwise. Address 0 is skipped when context `+360h` bit 8 is set.
+  - `14198d890` is the unbind: `14198d0e0(context, 0)`. Its 9 callers ignore the result.
+  - Host RM: export record `140ee1b00` -> `1403cff40` forwards the 18h bytes as `0x2080_0a04` (record `140edf800` -> `1403caca0`, which resolves the channel and returns `0x56` when the engine has no ZCull).
+  - Public `ctrl2080gr.h`: `0x2080_1208` is `{ hClient, hChannel, vMemPtr, zcullMode }`, mode 1 `NO_CTXSW`, mode 2 `SEPARATE_BUFFER`. `ctrl0080fifo.h`: engine-context id 8 is `GRAPHICS_ZCULL`.
+- Implemented in `7552fc8`: the ZCull pair is read from `0x2080_0a32` slot 8. Each graphics channel gets a zeroed system-memory image at `0xff_f920_0000 + slot * stride`, mapped with the context PTE encoding, then `0x2080_0a04` with mode 2 right after the promotion bind. Mode 1 with address 0 is sent before the channel objects are freed. Any failure logs `GrZcSkip`/`GrZcErr` and leaves the channel as before.
+- Not derived, so different from stock: memory type of the stock image (`141924450`), the shared image for type-1 contexts, the second issuer in `1418e07e0` (mode 2, address rounded with adapter `+3B44h`), UMDRIVERPRIVATE `+6FC3h`/`+6FC7h` (still zero).
+- `[V]` `tools\validate_all.ps1` 6/6 on `7552fc8`.
+- Next: package `C:\Temp\pkg_zc`, install, cold boot, read `GrZcBuf`/`GrZcOk` from klog, run Steel Nomad (before: 11,397, stock: 14,147).
+
+---
+
 ## 2026-12-22 23:10 UTC · 736 · 621.47 Vulkan ICD enumerates the RTX 5090; `vkCreateDevice` still faults (build 20.0.16.2516)
 
 - VM run, `20.0.16.2516` installed in place on `win10` (signed `nvdriver_wddm.sys` SHA-256 `7C100329EF4C7BFE44FD7D5947F7C91BF936DA976C0E66E09F4B840501B3C3AB`, no VM reboot): `vkEnumeratePhysicalDevices` = `VK_SUCCESS`, 1 device, `NVIDIA GeForce RTX 5090`, 10de:2b85, API 1.4.357, driver 621.47, 293 device extensions including `VK_KHR_ray_tracing_pipeline`, `VK_KHR_acceleration_structure`, `VK_KHR_ray_query`. No stock 621.47 extension list exists to diff against.
