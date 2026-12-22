@@ -17,6 +17,10 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
   - `0x906f_0101` on private channel `ff040000h` for objects `ff1fe026h`, `ff1fe02ch`, `ff1fe01ah` -> `0x57` each. nvdriver has no object table behind those private handles for an `hClient = 0` caller.
   - `0x0100_007c` and `0x0100_0088` are zero-fill placeholders in `rmapi/mod.rs`. `0x0100_0088` (`0x34` B, object handle at `+20h`, selector 5 at `+30h`) returns escape status 1 with a device handle and 0 without one.
   - Also failing but survived: `0x2080_012f` (`0x720` B) `0x56`, `0x0080_1b01` `0x56`, `0x2080_2a03` `0x56`, `0x0073_0101`/`0x0073_0102` on `ff0a0000h` `0x56`.
+- GPU-bound gap vs stock (Wukong 0.78x, Steel Nomad 0.80x), diagnosis only, nothing changed:
+  - VM run (cdb on a D3D12 probe, `win32u!NtGdiDdDDIMapGpuVirtualAddress`): `nvwgf2umx` maps 4K RGBA8, RGBA16F, D32, D24S8 and 4x MSAA targets with `DriverProtection = 0`. `Placement::kind` (`1419a4cc0`/`4ac0`) then returns the allocation's own kind or alternate kind. `dxgk/page_table.rs` passes a fixed `Placement { kind: 6, alternate_kind: 6, cache: 4 }` with `alternate = false`, so every user PTE is kind 6 and kinds 8/9 are never written. What stock stores per allocation for these targets is not captured.
+  - `[D]` 621.47 `nvlddmkm.sys` holds a WDDM-side escape handler ending at `1419124b6` that issues `0x2080_1207` (`0x18` B) for the caller's context and writes the escape status at `+2Ch`. `HwExec::bind_gr_zcull_ctx` has no caller and `0x2080_1207` from a UMD is answered `OK` locally in `rmapi/controls.rs` without reaching GSP-RM. Promotion binds buffers 0 and 2 plus the globals only.
+  - Neither effect is measured against frame rate yet.
 - Next: REA stock `0x0100_007c`, `0x0100_0088` and the `hClient = 0` `906f0101` path, and record a stock 621.47 `vkCreateDevice` escape transcript, before implementing any of them.
 
 ---
