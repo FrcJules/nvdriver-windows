@@ -4,6 +4,28 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 2026-12-22 · 736 · Per-context GR images in 621.47: `MAIN` is a video-memory VidMm allocation, `PATCH` is not allocated by the WDDM layer (REA only, no build)
+
+- No code change, no new build, no benchmark. `20.0.16.2518` (`458476b`, `.sys` SHA-256 `D63320B0...4A44`) is still the installed driver. The session stopped at the REA finding because the time box ran out before the promote encoding for a video-memory image was derived.
+- `[D]` 621.47 `nvlddmkm.sys` (cdb static disassembly, listings in `C:\Temp\agentwork\ctx`):
+  - `1419238e0` sets context `+18h` to 1 when the context object's flag byte `+48h` has bit 7, or to 2 when `+49h` has bit 0. Only mode 1 calls `141923bb0`, `141924140`, `141923d20`, in that order. Nothing else in the routine allocates.
+  - `141923bb0` (`MAIN`): returns at once when a record already exists at context `+20h` or adapter `+39D4h` is 0. Otherwise it builds a 50h record: `+0 = 2`, `+24h = 1`, `+28h =` adapter `+39D4h`, `+38h = 1` only when adapter feature bit `27h` is set and the context type (`+8Ch`) is 3 or 4. It then calls `141924450`.
+  - `141924910` for a type-2 record: allocation private `+72h/+76h/+7Ah =` record `+24h` (selector 1, the local video-memory segment), `+112h =` record `+28h` (size), `+8Ah = 78100000h`, `+122h = 9`, `+20h = 40000h` (`48000h` when record `+38h` is 1), `+10h` bit 11 set, `+18h` bit 2 cleared. ZCull (type 1) differs only in `+20h = 200000h`.
+  - `141978e5c..141978f0c`: adapter `+39D4h` (size) and `+39D8h` (alignment) come from `0x0080_1707` with engine id 0, the same 0Ch form as the ZCull query (`+8` size, `+4` alignment). The size is used as returned.
+  - `141924140` allocates nothing. It reads the `MAIN` allocation's flags (`+8 -> +30h`, mask `60000000h`). For `20000000h` it calls `140e725c0(object, MAIN address + adapter +39D4h, 0, 0, 1)`. For `40000000h` it passes three addresses built from device object `+1C0h/+1C8h` and adapter `+3A28h/+3A38h/+3AF0h[engine]` with selector 2. What `140e725c0` registers is not derived.
+  - So there is no `PATCH` record. The WDDM layer creates exactly two per-context images, `MAIN` and ZCull, both with selector 1.
+  - Host RM: export record `140ede3f0` maps `0x2080_012b` (230h bytes) to `1404e3220`, whose graphics case calls `140471910`. For an externally owned address space (`gvaspace` virtual `+B8h` true) `140471910` only walks the context's address lists (10 globals at unicast `+168h` stride 40h, `+30h`, `+C0h`, shared `+8`) with `1406df910`/`1406df120` and returns 0. Otherwise it calls `14046f330`.
+  - `140473b60` is the entry-form consumer: entry `+0` physical address, `+10h` size, `+18h` attribute dword, `+1Ch` id word, `+1Eh` initialise, `+1Fh` unmapped. The `PATCH` case (unicast `+28h`) hands address, size and attribute to the object's function pointer at `+110h`.
+- Not derived:
+  - Who allocates `PATCH` in stock and in which memory. It is host RM or the firmware, reached from the legacy `0x2080_012b` form (address and size, no entries). nvdriver sends entries 0 and 2 with physical addresses instead.
+  - The attribute value for a video-memory entry. `GrPromotion::add` hard-codes 5, derived for coherent system pages on 621.01 (`140460118`). No nvdriver path promotes a video-memory buffer by physical address: globals 3..7 in video memory are bound by address only. The decoder behind `+110h` was not located in 621.47.
+  - How stock maps and initialises `MAIN` (`141924d60`, called from `141924450`).
+- nvdriver today (`promote_gr_channel_ctx`): `MAIN` (`main_raw` rounded to 4 KiB plus 64 subcontext header pages) and `PATCH` are coherent system pages. `MAIN` therefore differs from stock in memory type. Whether the `0x0080_1707` size equals nvdriver's `main_size` is not checked.
+- Steel Nomad is unchanged from the entry below: `2518` 11,617 / 11,649, stock 14,087..14,233 (0.82x). The hypothesis that system-memory context images cost the remaining 18% is still not measured.
+- Estimate to finish: 2 to 3 hours. Derive the video-memory attribute (find the `+110h` routine or the firmware-side decoder), or derive the legacy form end to end; then a `MAIN` window above the ZCull reserve (64 x 4 MiB, bounded by the firmware framebuffer length as ZCull is), `Span::vram` mapping, build `2519`, cold boot, Steel Nomad. Moving `PATCH` needs the first "not derived" item answered first.
+
+---
+
 ## 2026-12-22 · 736 · ZCull image in video memory measured: Steel Nomad +2%; real graphics clock is not the gap (build 20.0.16.2518)
 
 - VM run, `20.0.16.2518` (`458476b`, `.sys` SHA-256 `D63320B0...4A44`), cold boot, MTT 1920x1080 only: `GrZcOk` status 0 and `GrZcOff` status 0 in klog, D3D12 depth probe pixel `0x00ff00`, no TDR, no display or application error events.
