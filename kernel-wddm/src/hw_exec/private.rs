@@ -15,7 +15,7 @@ use core::{ptr, ptr::NonNull};
 // No allocation is allowed to fail at the point of ownership transfer.
 struct Backing {
     queue: [Option<DmaAllocation>; 3],
-    context: [Option<DmaAllocation>; 3],
+    context: [Option<DmaAllocation>; 2],
     members: [[Option<DmaAllocation>; 3]; GR0_SIBLING_COUNT],
 }
 
@@ -34,7 +34,7 @@ impl Reservation {
         unsafe {
             let p = ptr.as_ptr();
             ptr::addr_of_mut!((*p).queue).write([const { None }; 3]);
-            ptr::addr_of_mut!((*p).context).write([None, None, None]);
+            ptr::addr_of_mut!((*p).context).write([None, None]);
             let members = ptr::addr_of_mut!((*p).members).cast::<[Option<DmaAllocation>; 3]>();
             for i in 0..GR0_SIBLING_COUNT {
                 members.add(i).write([const { None }; 3]);
@@ -53,7 +53,6 @@ impl Reservation {
         b.queue[2] = ch.sem_dma.take();
         b.context[0] = ch.main_ctx_dma.take();
         b.context[1] = ch.patch_ctx_dma.take();
-        b.context[2] = ch.zcull_ctx_dma.take();
         for (dst, src) in b.members.iter_mut().zip(&mut ch.siblings) {
             dst[0] = src.gpfifo_dma.take();
             dst[1] = src.fence_pb_dma.take();
@@ -91,7 +90,7 @@ impl Span {
             || (start | len) & (K4 - 1) != 0
             || phys == 0
             || start < KMD_GR_VA_BASE
-            || end > KMD_SIB_VA_BASE
+            || (end > KMD_SIB_VA_BASE && !(start >= KMD_ZCULL_VA_BASE && end <= KMD_ZCULL_VA_END))
         {
             return None;
         }
@@ -295,5 +294,12 @@ mod tests {
             (vram.start, vram.end, vram.first),
             (KMD_GR_VA_BASE, KMD_GR_VA_BASE + K4, 0x7_8000_0691)
         );
+        // Video-memory spans end at the sibling window, except inside
+        // the ZCull window.
+        let zcull = Span::vram(KMD_ZCULL_VA_BASE, 0x7_8400_0000, 8192).unwrap();
+        assert_eq!(zcull.first, 0x7_8400_0691);
+        assert!(Span::vram(KMD_SIB_VA_BASE, 0x7_8400_0000, 4096).is_none());
+        assert!(Span::vram(KMD_ZCULL_VA_BASE - K4, 0x7_8400_0000, 8192).is_none());
+        assert!(Span::vram(KMD_ZCULL_VA_END - K4, 0x7_8400_0000, 8192).is_none());
     }
 }

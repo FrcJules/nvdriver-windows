@@ -2480,6 +2480,7 @@ unsafe fn start_runtime(
     }
 
     if let Some(hw) = unsafe { ctx.hw_exec.as_mut() } {
+        hw.fb_cpu = (ctx.bar1_pa, ctx.bar1_size);
         hw.physical = unsafe {
             crate::dma::physical::Callbacks::load(
                 dxgk_interface,

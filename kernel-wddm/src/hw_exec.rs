@@ -68,6 +68,21 @@ const KMD_UMD_PROVIDER_BYTES: usize = 0x1_0000;
 /// like `MAIN` and `PATCH`, so `Span` gives them the context encoding.
 const KMD_ZCULL_VA_BASE: u64 = 0x0000_00ff_f920_0000;
 const KMD_ZCULL_VA_END: u64 = KMD_VA_BASE;
+/// GR global buffers in local video memory (IDs 3..7).
+const KMD_GR_FB_BASE: u64 = 0x0000_0007_8000_0000;
+const KMD_GR_FB_END: u64 = 0x0000_0007_8400_0000;
+/// Local video memory behind the ZCull images, directly above the GR
+/// global reserve and outside the 30 GiB VidMm local segment. 621.47
+/// builds the image's allocation record with segment selectors 1/1/1
+/// (141923f39 record `+24h`, copied to private `+72h/+76h/+7Ah` at
+/// 419249b5), which is the local segment. The window is used only while
+/// it lies below the framebuffer length the firmware reports.
+const KMD_ZCULL_FB_BASE: u64 = 0x0000_0007_8400_0000;
+const KMD_ZCULL_FB_END: u64 = 0x0000_0007_8c00_0000;
+const _: () = assert!(
+    KMD_ZCULL_FB_BASE >= KMD_GR_FB_END
+        && KMD_ZCULL_FB_BASE >= nv_win_core::segments::local_bytes(u64::MAX)
+);
 const _: () = assert!(
     KMD_ZCULL_VA_BASE >= KMD_UMD_PROVIDER_VA_BASE + KMD_UMD_PROVIDER_BYTES as u64
         && KMD_ZCULL_VA_BASE & 0x1f_ffff == 0
@@ -468,7 +483,6 @@ pub struct HwChannel {
     pub sem_dma: Option<DmaAllocation>,
     pub main_ctx_dma: Option<DmaAllocation>,
     pub patch_ctx_dma: Option<DmaAllocation>,
-    pub zcull_ctx_dma: Option<DmaAllocation>,
     pub num_siblings: u8,
     pub siblings: [SiblingChannel; GR0_SIBLING_COUNT],
 }
@@ -487,6 +501,10 @@ pub struct HwExecManager {
     /// Off-stack scratch buffer for GSP-RM alloc/control payloads (`0x700` B >= `0x680` KGR_GET_CTX_BUFS).
     pub rpc_buf: [u8; 0x700],
     last_copy_failure: u64,
+    /// CPU physical base and length of BAR1, which GSP-RM maps 1:1 onto
+    /// video memory. Zero until `DxgkDdiStartDevice` has read the
+    /// resources.
+    pub fb_cpu: (u64, u64),
     /// Bitmask of channels (0..64) with a live `sem_cpu_va` so `scan_channel_fences`
     /// only touches active channel cache lines instead of streaming all 64 slots.
     pub active_channel_mask: AtomicU64,
@@ -1011,8 +1029,8 @@ impl HwExecManager {
         // Place hot GPU-only global GR rendering buffers (indices 0..5 = IDs 3..7:
         // BUNDLE_CB, PAGEPOOL, ATTRIBUTE_CB, RTV_CB, GFXP_POOL) in dedicated local
         // GDDR7 VRAM above the 30 GiB VidMm ceiling (0x7_8000_0000..0x7_8400_0000).
-        let mut vram_cursor: u64 = 0x0000_0007_8000_0000;
-        let vram_end: u64 = 0x0000_0007_8400_0000;
+        let mut vram_cursor: u64 = KMD_GR_FB_BASE;
+        let vram_end: u64 = KMD_GR_FB_END;
         let specs = self.gr_global.specs;
         for (i, spec) in specs.iter().enumerate() {
             if spec.size == 0 {
@@ -1163,10 +1181,11 @@ impl HwExecManager {
     /// forwards those 18h bytes to the firmware as `0x2080_0a04` (1403cff40).
     /// Without the bind the firmware keeps its default ZCull mode.
     ///
-    /// The image is zeroed system memory at a fixed per-channel address.
-    /// Once its PTEs are published the DMA owner stays with the channel
-    /// whether or not the control succeeds. Every failure leaves the
-    /// channel usable with ZCull unbound.
+    /// The image is zeroed local video memory at a fixed per-channel
+    /// address, as the stock record's segment selectors ask
+    /// (`KMD_ZCULL_FB_BASE`). A system-memory image measured 8% slower in
+    /// Steel Nomad than no bind at all. Every failure leaves the channel
+    /// usable with ZCull unbound.
     #[inline(never)]
     unsafe fn bind_gr_zcull(
         &mut self,
@@ -1189,30 +1208,48 @@ impl HwExecManager {
                 ch_idx as u64,
             );
         };
-        let Some(va) =
-            nv_win_core::wddm_state::zcull_slot(KMD_ZCULL_VA_BASE, KMD_ZCULL_VA_END, spec, ch_idx)
-        else {
-            return fail(1);
+        let (va, pa) = {
+            use nv_win_core::wddm_state::zcull_slot;
+            let fb_end = KMD_ZCULL_FB_END.min(gsp.static_info.fb_length);
+            match (
+                zcull_slot(KMD_ZCULL_VA_BASE, KMD_ZCULL_VA_END, spec, ch_idx),
+                zcull_slot(KMD_ZCULL_FB_BASE, fb_end, spec, ch_idx),
+            ) {
+                (Some(va), Some(pa)) => (va, pa),
+                _ => return fail(1),
+            }
         };
-        let Some(len) = spec.allocation_size() else {
+        // The image starts zeroed, as the system pages of the first
+        // implementation did. What 621.47 leaves in a fresh image is not
+        // derived.
+        let (bar1, bar1_len) = self.fb_cpu;
+        if bar1 == 0
+            || pa
+                .checked_add(spec.size as u64)
+                .is_none_or(|end| end > bar1_len)
+        {
             return fail(2);
-        };
-        let Some(dma) = (unsafe { DmaAllocation::alloc_coherent(len, DEFAULT_DMA_MAX_PHYS) })
-        else {
+        }
+        let map =
+            unsafe { crate::nt::MmMapIoSpaceEx(bar1 + pa, spec.size, crate::nt::PAGE_READWRITE) };
+        if map.is_null() {
             return fail(3);
-        };
-        let Some(span) = spec
-            .aligned_base(dma.phys_addr(), dma.size())
-            .and_then(|pa| Span::new(va, pa, spec.size))
-        else {
+        }
+        let words = map.cast::<u64>();
+        let mut i = 0usize;
+        while i < spec.size / 8 {
+            unsafe { ptr::write_volatile(words.add(i), 0) };
+            i += 1;
+        }
+        fence(Ordering::SeqCst);
+        unsafe { crate::nt::MmUnmapIoSpace(map, spec.size) };
+        let Some(span) = Span::vram(va, pa, spec.size) else {
             return fail(4);
         };
         if unsafe { self.vaspaces[va_idx].map_private(&[span]) }.is_none() {
             return fail(5);
         }
-        let ch = &mut self.channels[ch_idx];
-        ch.zcull_ctx_dma = Some(dma);
-        ch.zcull_ctx_va = va;
+        self.channels[ch_idx].zcull_ctx_va = va;
         flush_tlb_gb202(bar0);
         let client = gsp.static_info.internal_client;
         let mut params = nv_win_core::wddm_state::zcull_bind_params(client, chan_h, va);
@@ -1229,7 +1266,7 @@ impl HwExecManager {
             if ok { b"GrZcOk" } else { b"GrZcErr" },
             u64::from(chan_h),
             va,
-            spec.size as u64,
+            pa,
             u64::from(result.unwrap_or_else(|e| e).0),
         );
     }

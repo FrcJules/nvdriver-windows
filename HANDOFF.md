@@ -4,6 +4,20 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 2026-12-22 · 736 · ZCull bind measured: system-memory image is 8% slower; image moved to video memory (build 20.0.16.2518, pre-flight)
+
+- VM run, `20.0.16.2517` (`7552fc8`, `.sys` SHA-256 `1831EF2E...107E6`), cold boot, MTT 1920x1080 only: `GrZcOk` status 0 on every graphics channel (image `0x1ba000` B), `GrZcOff` status 0 on destroy, D3D12 depth probe pixel correct, `nvidia-smi` responds, no TDR.
+- VM run, Steel Nomad on `2517`: **10,489 warm-up, 10,467 scored** (label `zc-nv-2517`). Before the bind (`2513`/`2516`, 11 runs today): 11,314..11,435. Stock: 14,087..14,233. The stock-shaped bind with a system-memory image costs 8%. Mid-run frame is correct. Board power fell from 545-568 W to 512-519 W at 98-99% utilisation.
+- `[D]` 621.47 `nvlddmkm.sys`, missed in the first pass: `141923f39` writes record `+24h = 1` and `141924910` copies record `+24h` to allocation private `+72h/+76h/+7Ah` (read, write, preferred selector). Selector 1 is the local video-memory segment (`segments.rs`). The same routine sets private `+8Ah = 78100000h`, `+122h = 9`, `+20h = 200000h` (`| 8000h` for a type-1 context) and `+112h =` image size. The stock ZCull image is a VidMm allocation in video memory, not system memory.
+- `[D]` `141923bb0` builds the sibling type-2 record the same way with selector 1 and size adapter `+39D4h`. `1418df182` uses `+39D4h` for allocation flag bit 18 and `+3B40h` for bit 21, and `1419a5839`/`1419a5dce` pass `+39D4h` as the size of `0x2080_012b` (legacy form: virtual address `+18h`, size `+20h`, no entries). So the per-context GR main image is also a video-memory VidMm allocation in stock. nvdriver keeps `MAIN` and `PATCH` in system memory (`promote_gr_channel_ctx`).
+- `[D]` `1419794f1`: adapter `+3B40h/+3B44h` come from `0x0080_1707` (0Ch bytes; size at `+8`, alignment at `+4`).
+- Build `2518`: the ZCull image is taken from `0x7_8400_0000..0x7_8c00_0000` (above the GR global reserve, outside the 30 GiB VidMm segment, bounded by the firmware's framebuffer length), zeroed through BAR1, mapped with the video context PTE and bound as before. No slot or no BAR1 leaves ZCull unbound. The system-memory path is removed.
+- `[V]` `tools\validate_all.ps1` 6/6 (log `C:\Temp\agentwork\zc\validate_4.log`).
+- Not derived: what a fresh stock image contains (nvdriver zeroes it), the eviction and re-promotion path of the stock VidMm-owned images, the shared image for type-1 contexts.
+- Next: package `C:\Temp\pkg_zc`, install in place, Steel Nomad (label `zc-nv-2518`).
+
+---
+
 ## 2026-12-22 · 736 · ZCull context-switch image bound per graphics context (build 20.0.16.2517, pre-flight)
 
 - Correction to the entry below: `0x2080_1207` is `GR_CTXSW_PM_MODE`. The ZCull bind is `0x2080_1208`. The handler ending at `1419124b6` (`141912220`) is escape `0x0100_016d` (dispatch table `1418ca3a4`, index `16Ch`) and issues PM mode, not ZCull.
