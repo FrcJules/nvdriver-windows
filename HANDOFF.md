@@ -4,6 +4,19 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 2026-12-22 · 736 · `MAIN` image in video memory measured: Steel Nomad +3.7% (build 20.0.16.2519)
+
+- VM run, `20.0.16.2519` (`80fbdf3`, `.sys` SHA-256 `B798D3397B59147E05C474948BC84E156A6FCAB2C8E81D700015B4E07D0B48CE`), installed in place and then cold-booted (boot 14:44 PST), MTT 1920x1080 only:
+  - klog: `GrMainFb` on every graphics channel (size `0x377000`), no `GrMainSys`, `GrCtxOk` status 0 for the initialise call (2 entries) and the bind call (8 entries), `GrZcOk` status 0. The firmware accepts `MAIN` as a physical video-memory range with attribute 4. The `QaiErr` lines are also in the `2518` log.
+  - D3D12 depth probe pixel `0x00ff00`. `nvidia-smi` answers (run once). No TDR, no display or dxgkrnl events since boot.
+- VM run, Steel Nomad (label `ctx-check1`): **12,082 warm-up, 12,097 and 12,055 scored**. `2518`: 11,617 / 11,649. Stock: 14,087..14,233 (14,147 in the task brief). That is +3.7% over `2518`; the ratio to stock moves from 0.82 to 0.85. Mid-run frame `sn_shot_50.png` is correct. No klog errors after the run.
+- The `MAIN` move does not close the gap. About 15% remains.
+- `[D]` 621.47 `nvlddmkm.sys`, `0x0080_1707` on a GSP client: export record `140ed8d98` -> thunk `14017c0f0` (object `+148h`) -> `14041b950` (selected at `14175d3b1`). The engine id is masked with `1Fh`; ids 0, 8, `0Bh..0Fh` and `19h` are answered, the rest return `0x56` (byte table `14041baf4`). Size is the static table dword at `+C0ACh + id * 8` as stored, alignment is the dword at `+C0B0h + id * 8` raised to at least `1000h`. So stock's `MAIN` allocation is the raw id-0 size. nvdriver rounds the same raw size to 4 KiB and adds 64 header pages (`0x40000`): its image is `0x377000`, stock's is at most `0x337000`. Not changed: whether the firmware's id-0 size already covers the subcontext headers is not derived, and the larger image is accepted.
+- Still not derived: who allocates `PATCH` in stock and in which memory, what `141924d60` writes into a fresh `MAIN` image, what `141924140` / `140e725c0` register.
+- Not verified: Wukong, Solar Bay Extreme and Cyberpunk on `2519`; the system-page fallback (`GrMainSys`, never taken in this run); any chip other than GB202.
+
+---
+
 ## 2026-12-22 · 736 · `MAIN` context image moved to local video memory (build 20.0.16.2519, pre-flight)
 
 - Commit `80fbdf3`. Not yet run on the card. Before: `2518` Steel Nomad 11,617 / 11,649, stock 14,087..14,233.
