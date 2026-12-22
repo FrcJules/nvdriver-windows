@@ -4,6 +4,17 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 2026-12-22 19:30 UTC · 736 · Host-side `GPU_GET_INFO_V2` walk so the 621.47 Vulkan ICD enumerates the RTX 5090 (build 20.0.16.2514)
+
+- Symptom on `20.0.16.2513` + 621.47 UMD: `vulkaninfo --summary` -> `setup_loader_term_phys_devs: Failed to detect any valid GPUs`, `vkEnumeratePhysicalDevices` = `ERROR_INITIALIZATION_FAILED`. klog showed no escape errors.
+- VM run (cdb on `vulkaninfo.exe`, `win32u!NtGdiDdDDIEscape` in/out dumps): the last RM control `nvoglv64.dll` issues before tearing the adapter down is `0x0500_002b` / `NV2080 0x2080_0102` (`0x24c` B) with one entry, index `0x3b`. nvdriver returned RM status `0x1f`. Patching the index in the debugger (`0x01`, `0x23`, `0x8000_003b`, `0x8000_0023`) still returned `0x1f`: the unmarked list was forwarded flat to GSP-RM, which rejects it.
+- `[D]` 621.47 `nvlddmkm.sys`: export record `140ede280` -> `1404b0c50` (`r8b = 1`) -> `1404ad0d0`, case table `1404ae158` (0x49 entries). Host RM walks the list itself. Index `0x3b` (`1404ade7a`) is owner `+5486 != 0`, which on a GSP client is copied from the resident static configuration `+614` (`140687de0`). Only entries the host marks with bit 31 (`1404ae05e`) are sent to the firmware, once, after the walk (`1404ae0af`).
+- Added `src/nvidia/src/rmapi/gpu_info.rs` (`host_pass`) with the derived cases (`0x00/03/07/1e` zero, `0x05/06/19/1d` -> `0x56`, `0x01/02/1b` static configuration words, `0x3b`, firmware-owned `0x0f/10/21/23/24/26/33`) and wired it ahead of the flat forward in `GspSession::dispatch_escape`. Lists naming an underived index keep the previous behaviour untouched.
+- `[V]` 6 new unit tests; `tools\validate_all.ps1` 6/6.
+- Not derived yet: the other 55 cases of `1404ae158`, and why GSP-RM answers `0x1f` to marked entries sent through the internal client (stock sends them with the caller's handles through `1402fb500`).
+- Next: package `C:\Temp\pkg_vk`, install in place on `win10`, re-run `vulkaninfo`.
+---
+
 ## 2026-12-20 23:02 UTC · 732 · VRAM GR global context buffers, L2-cached user APERTURE/GR PTEs, 64 KiB/2 MiB VRAM pages, PT_DIRTY submit flush, and live R620 hardware clocks (build 20.0.16.2508)
 
 - Root-caused the 6–10× 3D FPS gap between custom `2486` (`11.0 FPS` Cyberpunk 2077, `73.8 FPS` at `95% GPU` Togges) and stock `621.01` (`69.75 FPS` Cyberpunk 2077, `124.2 FPS` at `13% GPU` Togges) using targeted D3D12 hardware microbenchmarks:

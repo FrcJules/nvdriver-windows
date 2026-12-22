@@ -2357,6 +2357,19 @@ impl GspRuntimeSession {
                         let need = RmControlInlineHeader::SIZE
                             .checked_add(ch.params_size as usize)
                             .unwrap_or(usize::MAX);
+                        // 1404ad0d0 walks the list in host RM. Only a list holding
+                        // firmware-owned entries reaches GSP, with those marked.
+                        if ch.cmd == nv_win_core::rmapi::gpu_info::CMD && need <= payload.len() {
+                            use nv_win_core::rmapi::gpu_info::{host_pass, Outcome};
+                            let params = &mut payload[RmControlInlineHeader::SIZE..need];
+                            if let Outcome::Done(st) = host_pass(params, self.config.as_bytes()) {
+                                ch.status = st.0;
+                                let _ = ch.encode(&mut payload[..RmControlInlineHeader::SIZE]);
+                                buf[0x2c..0x30]
+                                    .copy_from_slice(&NVL_ESC_STATUS_SUCCESS.to_le_bytes());
+                                return Ok(total_size);
+                            }
+                        }
                         if !is_cpu_local
                             && need <= payload.len()
                             && gsp_pointer_controls::forwards_flat(abi, ch.cmd)

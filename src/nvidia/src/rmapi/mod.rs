@@ -34,6 +34,7 @@ pub mod controls;
 pub mod cpu;
 pub mod engines;
 pub mod escape_table;
+pub mod gpu_info;
 pub use controls::fill_gr_info_entries;
 
 use crate::gpu::gsp_pointer_controls;
