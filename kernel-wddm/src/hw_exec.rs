@@ -36,8 +36,8 @@ use nv_win_core::scheduler::publication::{Cache, Source};
 use nv_win_core::wddm_state::{
     descriptor_route, gp_completion_offset, gp_fits, gp_progress, gp_slot_retired, gp_sync_offset,
     gr_page_entry, gr_vram_page_entry, kernel_channel_flags, split_gp_prefix, user_channel_flags,
-    GpRoute, GpSync, GrBufferSpec, GrObjects, GrPartners, GrPromotion, GrRole, GP_CHANNELS,
-    GP_LANES, GP_PRODUCER, GR_GLOBAL_COUNT,
+    GpRoute, GpSync, GrBufferSpec, GrObjects, GrPartners, GrPromotion, GrRole,
+    CTRL_INTERNAL_GR_CTXSW_ZCULL_BIND, GP_CHANNELS, GP_LANES, GP_PRODUCER, GR_GLOBAL_COUNT,
 };
 use private::Span;
 
@@ -51,6 +51,7 @@ pub const MAX_HW_CHANNELS: usize = 64;
 /// - `0x0000_00ff_f400_0000..0x0000_00ff_f800_0000` (64 MiB): 512 pooled 128 KiB auxiliary channel ranges
 /// - `0x0000_00ff_f800_0000..0x0000_00ff_f900_0000` (16 MiB): 64 x 256 KiB primary GP slots
 /// - `0x0000_00ff_f900_0000..0x0000_00ff_f901_0000` (64 KiB): dedicated per-VASpace UMD provider scratch (`+0xD90`)
+/// - `0x0000_00ff_f920_0000..0x0000_00ff_ff80_0000` (102 MiB): per-channel GR ZCull context-switch images
 /// - `0x0000_00ff_ff80_0000..0x0000_0100_0000_0000` (8 MiB): 64 x 128 KiB private fence and semaphore slots
 pub const KMD_VA_BASE: u64 = 0x0000_00ff_ff80_0000;
 const KMD_WINDOW_END: u64 = 0x0000_0100_0000_0000;
@@ -62,6 +63,16 @@ const KMD_SIB_SLOT_STRIDE: u64 = 0x0002_0000;
 const KMD_PRIM_GP_VA_BASE: u64 = 0x0000_00ff_f800_0000;
 pub const KMD_UMD_PROVIDER_VA_BASE: u64 = 0x0000_00ff_f900_0000;
 const KMD_UMD_PROVIDER_BYTES: usize = 0x1_0000;
+/// Per-channel ZCull context-switch images. The stride follows the image
+/// size reported by the firmware (`zcull_slot`). These are context pages
+/// like `MAIN` and `PATCH`, so `Span` gives them the context encoding.
+const KMD_ZCULL_VA_BASE: u64 = 0x0000_00ff_f920_0000;
+const KMD_ZCULL_VA_END: u64 = KMD_VA_BASE;
+const _: () = assert!(
+    KMD_ZCULL_VA_BASE >= KMD_UMD_PROVIDER_VA_BASE + KMD_UMD_PROVIDER_BYTES as u64
+        && KMD_ZCULL_VA_BASE & 0x1f_ffff == 0
+        && KMD_ZCULL_VA_END > KMD_ZCULL_VA_BASE
+);
 // These helpers take a checked channel index. Use the allocation
 // geometry again when publishing the channel's tracking address.
 fn primary_gp_base(slot: usize) -> u64 {
@@ -111,7 +122,6 @@ const CLASS_FERMI_TWOD_A: u32 = 0x902d;
 const CTRL_DMA_SET_PAGE_DIRECTORY: u32 = 0x0080_1813;
 const CTRL_STATIC_KGR_GET_CTX_BUFS: u32 = 0x2080_0a32;
 const CTRL_GPU_PROMOTE_CTX: u32 = 0x2080_012b;
-const CTRL_GR_CTXSW_ZCULL_BIND: u32 = 0x2080_1207;
 const CTRL_GPU_EVICT_CTX: u32 = 0x2080_012c;
 const CTRL_CHAN_STOP_CHANNEL: u32 = 0xa06f_0112;
 const CTRL_CHAN_GET_WORK_SUBMIT_TOKEN: u32 = 0xc36f_0108;
@@ -261,6 +271,9 @@ pub struct GrGlobalCtx {
     pub initialized: u16,
     pub main_size: usize,
     pub patch_size: usize,
+    /// Per-context ZCull context-switch image. Size zero means the
+    /// firmware reports none and no channel binds one.
+    pub zcull: GrBufferSpec,
     pub specs: [GrBufferSpec; GR_GLOBAL_COUNT],
     pub bufs: [Option<DmaAllocation>; GR_GLOBAL_COUNT],
     pub vram_pa: [u64; GR_GLOBAL_COUNT],
@@ -426,6 +439,10 @@ pub struct HwChannel {
     pub sem_va: u64,
     pub main_ctx_va: u64,
     pub patch_ctx_va: u64,
+    /// Mapped ZCull image. Zero while no image is mapped.
+    pub zcull_ctx_va: u64,
+    /// The firmware accepted the separate-buffer bind for `zcull_ctx_va`.
+    pub zcull_bound: bool,
     pub pb0_ring_base: u64,
     pub last_gp_count: AtomicU32,
     pub last_gp0: AtomicU64,
@@ -451,6 +468,7 @@ pub struct HwChannel {
     pub sem_dma: Option<DmaAllocation>,
     pub main_ctx_dma: Option<DmaAllocation>,
     pub patch_ctx_dma: Option<DmaAllocation>,
+    pub zcull_ctx_dma: Option<DmaAllocation>,
     pub num_siblings: u8,
     pub siblings: [SiblingChannel; GR0_SIBLING_COUNT],
 }
@@ -950,6 +968,24 @@ impl HwExecManager {
             };
             *spec = value;
         }
+        // 621.47 141923d20 sizes each context's ZCull image from the same
+        // engine-context table (adapter +3B40h). A malformed pair leaves
+        // ZCull unbound and does not fail graphics bring-up.
+        self.gr_global.zcull = GrBufferSpec::zcull(&self.rpc_buf[..0xd0]).unwrap_or(GrBufferSpec {
+            size: 0,
+            alignment: 0,
+        });
+        klog::record(
+            b"GrZcBuf",
+            self.gr_global.zcull.size as u64,
+            self.gr_global.zcull.alignment as u64,
+            u64::from(u32::from_le_bytes(
+                self.rpc_buf[0x40..0x44].try_into().unwrap(),
+            )),
+            u64::from(u32::from_le_bytes(
+                self.rpc_buf[0x44..0x48].try_into().unwrap(),
+            )),
+        );
         let specs = &mut self.gr_global.specs;
         // GFXP control storage accompanies the preemption pool.
         if specs[4].size == 0 {
@@ -1119,31 +1155,83 @@ impl HwExecManager {
         ok.then_some(())
     }
 
-    /// Binds a separate ZCull context-switch buffer to a promoted GR0 channel via
-    /// `NV2080_CTRL_CMD_GR_CTXSW_ZCULL_BIND` (`0x2080_1207`, `zcullMode = 2` `SEPARATE_BUFFER`).
-    #[allow(dead_code)]
+    /// 621.47 141923d20 gives each virtual graphics context a ZCull
+    /// context-switch image of the size the firmware reports (adapter
+    /// `+3B40h`), maps it into that context's address space and has
+    /// 14198d2d0 -> 14198d0e0 bind it with
+    /// `NV2080_CTRL_CMD_GR_CTXSW_ZCULL_BIND` in separate-buffer mode. Host RM
+    /// forwards those 18h bytes to the firmware as `0x2080_0a04` (1403cff40).
+    /// Without the bind the firmware keeps its default ZCull mode.
+    ///
+    /// The image is zeroed system memory at a fixed per-channel address.
+    /// Once its PTEs are published the DMA owner stays with the channel
+    /// whether or not the control succeeds. Every failure leaves the
+    /// channel usable with ZCull unbound.
     #[inline(never)]
-    pub unsafe fn bind_gr_zcull_ctx(
+    unsafe fn bind_gr_zcull(
         &mut self,
         gsp: &mut GspRuntimeSession,
         bar0: &mut MappedBar0,
+        va_idx: usize,
+        ch_idx: usize,
         chan_h: u32,
-        zcull_va: u64,
-    ) -> Result<NvStatus, NvStatus> {
+    ) {
+        let spec = self.gr_global.zcull;
+        if spec.size == 0 || self.channels[ch_idx].zcull_ctx_va != 0 {
+            return;
+        }
+        let fail = |step: u64| {
+            klog::record(
+                b"GrZcSkip",
+                u64::from(chan_h),
+                step,
+                spec.size as u64,
+                ch_idx as u64,
+            );
+        };
+        let Some(va) =
+            nv_win_core::wddm_state::zcull_slot(KMD_ZCULL_VA_BASE, KMD_ZCULL_VA_END, spec, ch_idx)
+        else {
+            return fail(1);
+        };
+        let Some(len) = spec.allocation_size() else {
+            return fail(2);
+        };
+        let Some(dma) = (unsafe { DmaAllocation::alloc_coherent(len, DEFAULT_DMA_MAX_PHYS) })
+        else {
+            return fail(3);
+        };
+        let Some(span) = spec
+            .aligned_base(dma.phys_addr(), dma.size())
+            .and_then(|pa| Span::new(va, pa, spec.size))
+        else {
+            return fail(4);
+        };
+        if unsafe { self.vaspaces[va_idx].map_private(&[span]) }.is_none() {
+            return fail(5);
+        }
+        let ch = &mut self.channels[ch_idx];
+        ch.zcull_ctx_dma = Some(dma);
+        ch.zcull_ctx_va = va;
+        flush_tlb_gb202(bar0);
         let client = gsp.static_info.internal_client;
-        let subdev = gsp.static_info.internal_subdevice;
-        zero_slice(&mut self.rpc_buf[..24]);
-        self.rpc_buf[0x00..0x04].copy_from_slice(&client.to_le_bytes());
-        self.rpc_buf[0x04..0x08].copy_from_slice(&chan_h.to_le_bytes());
-        self.rpc_buf[0x08..0x10].copy_from_slice(&zcull_va.to_le_bytes());
-        self.rpc_buf[0x10..0x14].copy_from_slice(&2u32.to_le_bytes()); // SEPARATE_BUFFER
-        gsp.forward_rm_control_obj_live(
+        let mut params = nv_win_core::wddm_state::zcull_bind_params(client, chan_h, va);
+        let result = gsp.forward_rm_control_obj_live(
             bar0,
             client,
-            subdev,
-            CTRL_GR_CTXSW_ZCULL_BIND,
-            &mut self.rpc_buf[..24],
-        )
+            gsp.static_info.internal_subdevice,
+            CTRL_INTERNAL_GR_CTXSW_ZCULL_BIND,
+            &mut params,
+        );
+        let ok = matches!(result, Ok(NvStatus::OK));
+        self.channels[ch_idx].zcull_bound = ok;
+        klog::record(
+            if ok { b"GrZcOk" } else { b"GrZcErr" },
+            u64::from(chan_h),
+            va,
+            spec.size as u64,
+            u64::from(result.unwrap_or_else(|e| e).0),
+        );
     }
 
     /// The KMD owns these mappings. Bind the channel after creating
@@ -2133,6 +2221,7 @@ impl HwExecManager {
             ch.copy_handle = gr.copy;
             built?;
             self.bind_gr_channel(gsp, bar0, va_idx, chan_h, main_ctx_va, patch_ctx_va)?;
+            unsafe { self.bind_gr_zcull(gsp, bar0, va_idx, ch_idx, chan_h) };
             // 140e0f091..af: complete primary setup before v168.
             primary_token = Self::submit_token(gsp, bar0, chan_h);
             if primary_token.is_some() && members != 0 {

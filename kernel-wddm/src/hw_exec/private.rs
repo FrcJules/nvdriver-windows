@@ -6,7 +6,8 @@ use super::{
     encode_dual_pde0_v3, fence, gr_page_entry, gr_vram_page_entry, Aperture, DmaAllocation,
     ExAllocatePool2, ExFreePoolWithTag, HwChannel, HwVaSpace, Ordering, AUX_VA_COUNT,
     DEFAULT_DMA_MAX_PHYS, GR0_SIBLING_COUNT, K4, KMD_GR_VA_BASE, KMD_SIB_SLOT_STRIDE,
-    KMD_SIB_VA_BASE, KMD_WINDOW_END, NVWIN_POOL_TAG, POOL_FLAG_NON_PAGED,
+    KMD_SIB_VA_BASE, KMD_WINDOW_END, KMD_ZCULL_VA_BASE, KMD_ZCULL_VA_END, NVWIN_POOL_TAG,
+    POOL_FLAG_NON_PAGED,
 };
 use core::{ptr, ptr::NonNull};
 
@@ -14,7 +15,7 @@ use core::{ptr, ptr::NonNull};
 // No allocation is allowed to fail at the point of ownership transfer.
 struct Backing {
     queue: [Option<DmaAllocation>; 3],
-    context: [Option<DmaAllocation>; 2],
+    context: [Option<DmaAllocation>; 3],
     members: [[Option<DmaAllocation>; 3]; GR0_SIBLING_COUNT],
 }
 
@@ -33,7 +34,7 @@ impl Reservation {
         unsafe {
             let p = ptr.as_ptr();
             ptr::addr_of_mut!((*p).queue).write([const { None }; 3]);
-            ptr::addr_of_mut!((*p).context).write([None, None]);
+            ptr::addr_of_mut!((*p).context).write([None, None, None]);
             let members = ptr::addr_of_mut!((*p).members).cast::<[Option<DmaAllocation>; 3]>();
             for i in 0..GR0_SIBLING_COUNT {
                 members.add(i).write([const { None }; 3]);
@@ -52,6 +53,7 @@ impl Reservation {
         b.queue[2] = ch.sem_dma.take();
         b.context[0] = ch.main_ctx_dma.take();
         b.context[1] = ch.patch_ctx_dma.take();
+        b.context[2] = ch.zcull_ctx_dma.take();
         for (dst, src) in b.members.iter_mut().zip(&mut ch.siblings) {
             dst[0] = src.gpfifo_dma.take();
             dst[1] = src.fence_pb_dma.take();
@@ -113,7 +115,13 @@ impl Span {
         {
             return None;
         }
-        let context = start < KMD_SIB_VA_BASE;
+        // ZCull images are context pages in their own window. A span may
+        // not straddle either edge of it.
+        let zcull = start >= KMD_ZCULL_VA_BASE && end <= KMD_ZCULL_VA_END;
+        if !zcull && start < KMD_ZCULL_VA_END && end > KMD_ZCULL_VA_BASE {
+            return None;
+        }
+        let context = start < KMD_SIB_VA_BASE || zcull;
         let first = gr_page_entry(phys, context)?;
         let last = len - K4;
         // Ver3 encodes the page address in bits 51:12. Only those bits
@@ -267,6 +275,20 @@ mod tests {
                 (span.start, span.end, span.first),
                 (start, start + K4, last_pa | flags)
             );
+        }
+        // ZCull images take the context encoding inside their own window
+        // and may not straddle either edge of it.
+        for (start, flags) in [
+            (KMD_ZCULL_VA_BASE - K4, 0x68d),
+            (KMD_ZCULL_VA_BASE, 0x695),
+            (KMD_ZCULL_VA_END - K4, 0x695),
+            (KMD_ZCULL_VA_END, 0x68d),
+        ] {
+            let span = Span::new(start, last_pa, 4096).unwrap();
+            assert_eq!(span.first, last_pa | flags);
+        }
+        for start in [KMD_ZCULL_VA_BASE - K4, KMD_ZCULL_VA_END - K4] {
+            assert!(Span::new(start, K4, 8192).is_none());
         }
         let vram = Span::vram(KMD_GR_VA_BASE, 0x7_8000_0000, 4096).unwrap();
         assert_eq!(

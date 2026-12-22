@@ -207,7 +207,19 @@ impl GrBufferSpec {
     /// Read GR0's size and alignment from the static engine table.
     pub fn global(properties: &[u8], index: usize) -> Option<Self> {
         let id = *GR_GLOBAL_IDS.get(index)?;
-        let offset = (0x11 + usize::from(id - 3)) * 8;
+        Self::engine(properties, 0x11 + usize::from(id - 3))
+    }
+
+    /// GR0's ZCull context-switch image. The static table is indexed by
+    /// the engine-context id, and `GRAPHICS_ZCULL` is 8. 621.47 keeps the
+    /// same pair at adapter `+3B40h` (size) and `+3B44h` (alignment) and
+    /// 141923d20 sizes each context's buffer from `+3B40h`.
+    pub fn zcull(properties: &[u8]) -> Option<Self> {
+        Self::engine(properties, GR_ENGINE_ID_ZCULL)
+    }
+
+    fn engine(properties: &[u8], id: usize) -> Option<Self> {
+        let offset = id * 8;
         let pair = properties.get(offset..offset + 8)?;
         let size = u32::from_le_bytes(pair[..4].try_into().ok()?) as usize;
         let alignment = u32::from_le_bytes(pair[4..].try_into().ok()?) as usize;
@@ -239,6 +251,53 @@ impl GrBufferSpec {
             && end <= base.checked_add(length as u64)?)
         .then_some(start)
     }
+}
+
+/// `NV0080_CTRL_FIFO_GET_ENGINE_CONTEXT_PROPERTIES_ENGINE_ID_GRAPHICS_ZCULL`.
+pub const GR_ENGINE_ID_ZCULL: usize = 8;
+
+/// 621.47 host RM answers `NV2080_CTRL_CMD_GR_CTXSW_ZCULL_BIND`
+/// (`0x2080_1208`, export record 140ee1b00 -> 1403cff40) by forwarding the
+/// same 18h bytes to the firmware as this internal command.
+pub const CTRL_INTERNAL_GR_CTXSW_ZCULL_BIND: u32 = 0x2080_0a04;
+pub const ZCULL_BIND_BYTES: usize = 0x18;
+/// `NV2080_CTRL_CTXSW_ZCULL_MODE_NO_CTXSW`.
+pub const ZCULL_MODE_NO_CTXSW: u32 = 1;
+/// `NV2080_CTRL_CTXSW_ZCULL_MODE_SEPARATE_BUFFER`.
+pub const ZCULL_MODE_SEPARATE_BUFFER: u32 = 2;
+
+/// 621.47 14198d0e0: `{ hClient, hChannel, vMemPtr, zcullMode }`. A mapped
+/// buffer selects the separate-buffer mode. Address zero is the unbind
+/// issued by 14198d890 and selects no context switching.
+pub fn zcull_bind_params(client: u32, channel: u32, va: u64) -> [u8; ZCULL_BIND_BYTES] {
+    let mut out = [0u8; ZCULL_BIND_BYTES];
+    let mode = if va != 0 {
+        ZCULL_MODE_SEPARATE_BUFFER
+    } else {
+        ZCULL_MODE_NO_CTXSW
+    };
+    out[0x00..0x04].copy_from_slice(&client.to_le_bytes());
+    out[0x04..0x08].copy_from_slice(&channel.to_le_bytes());
+    out[0x08..0x10].copy_from_slice(&va.to_le_bytes());
+    out[0x10..0x14].copy_from_slice(&mode.to_le_bytes());
+    out
+}
+
+/// Fixed ZCull image address of channel slot `index` inside `[base, end)`.
+/// The stride is the image rounded up to its alignment and to 64 KiB, so
+/// the slot count follows the size the firmware reports. A slot that does
+/// not fit has no address and that channel keeps the firmware default.
+pub fn zcull_slot(base: u64, end: u64, spec: GrBufferSpec, index: usize) -> Option<u64> {
+    if spec.size == 0 || spec.size & 4095 != 0 || !spec.alignment.is_power_of_two() {
+        return None;
+    }
+    let step = (spec.alignment.max(0x1_0000) as u64).checked_sub(1)?;
+    let stride = (spec.size as u64).checked_add(step)? & !step;
+    if base & step != 0 {
+        return None;
+    }
+    let start = base.checked_add(stride.checked_mul(index as u64)?)?;
+    (start.checked_add(spec.size as u64)? <= end).then_some(start)
 }
 
 /// GB202 registered primary queue, fresh uncompressed class 3Eh allocation.
@@ -2855,6 +2914,80 @@ mod tests {
             .unwrap()
             .allocation_size()
             .is_none());
+    }
+
+    #[test]
+    fn zcull_image_is_engine_slot_eight_and_binds_like_14198d0e0() {
+        let mut props = [0u8; 0xd0];
+        assert_eq!(GrBufferSpec::zcull(&props).unwrap().size, 0);
+        // Neighbouring slots must not leak into the ZCull pair.
+        props[0x38..0x40].fill(0xff);
+        props[0x48..0x50].fill(0xff);
+        props[0x40..0x44].copy_from_slice(&0x1c_2345u32.to_le_bytes());
+        props[0x44..0x48].copy_from_slice(&0x1000u32.to_le_bytes());
+        let spec = GrBufferSpec::zcull(&props).unwrap();
+        assert_eq!(spec.size, 0x1c_3000);
+        assert_eq!(spec.alignment, 0x1000);
+        assert!(GrBufferSpec::zcull(&props[..0x47]).is_none());
+        props[0x44..0x48].copy_from_slice(&0x3000u32.to_le_bytes());
+        assert!(GrBufferSpec::zcull(&props).is_none());
+
+        // Bound: separate buffer at the mapped address.
+        let bound = zcull_bind_params(0xc1d0_0001, 0xcaf0_0002, 0x00ff_f920_0000);
+        assert_eq!(bound.len(), 0x18);
+        assert_eq!(bound[0x00..0x04], 0xc1d0_0001u32.to_le_bytes());
+        assert_eq!(bound[0x04..0x08], 0xcaf0_0002u32.to_le_bytes());
+        assert_eq!(bound[0x08..0x10], 0x00ff_f920_0000u64.to_le_bytes());
+        assert_eq!(bound[0x10..0x14], 2u32.to_le_bytes());
+        assert_eq!(bound[0x14..0x18], [0; 4]);
+        // Unbound: address zero and no context switching.
+        let unbound = zcull_bind_params(1, 2, 0);
+        assert_eq!(unbound[0x08..0x10], [0; 8]);
+        assert_eq!(unbound[0x10..0x14], 1u32.to_le_bytes());
+        assert_eq!(CTRL_INTERNAL_GR_CTXSW_ZCULL_BIND, 0x2080_0a04);
+    }
+
+    #[test]
+    fn zcull_slots_follow_the_reported_size_and_stay_inside_the_window() {
+        let (base, end) = (0x00ff_f920_0000u64, 0x00ff_ff80_0000u64);
+        let spec = GrBufferSpec {
+            size: 0x1c_3000,
+            alignment: 0x1000,
+        };
+        // 1C3000h rounds to a 1D0000h stride.
+        assert_eq!(zcull_slot(base, end, spec, 0), Some(base));
+        assert_eq!(zcull_slot(base, end, spec, 1), Some(base + 0x1d_0000));
+        let count = (0..64)
+            .filter(|&i| zcull_slot(base, end, spec, i).is_some())
+            .count();
+        assert_eq!(count, 56);
+        let last = zcull_slot(base, end, spec, count - 1).unwrap();
+        assert!(last + spec.size as u64 <= end);
+        assert_eq!(zcull_slot(base, end, spec, count), None);
+        // A larger alignment widens the stride and must divide the base.
+        let wide = GrBufferSpec {
+            size: 0x1_0000,
+            alignment: 0x20_0000,
+        };
+        assert_eq!(zcull_slot(base, end, wide, 3), Some(base + 0x60_0000));
+        assert_eq!(zcull_slot(base + 0x1_0000, end, wide, 0), None);
+        for bad in [
+            GrBufferSpec {
+                size: 0,
+                alignment: 0x1000,
+            },
+            GrBufferSpec {
+                size: 0x1001,
+                alignment: 0x1000,
+            },
+            GrBufferSpec {
+                size: 0x1000,
+                alignment: 0x3000,
+            },
+        ] {
+            assert_eq!(zcull_slot(base, end, bad, 0), None);
+        }
+        assert_eq!(zcull_slot(base, base + 0x1000, spec, 0), None);
     }
 
     #[test]

@@ -154,6 +154,8 @@ impl HwChannel {
         self.class_output = 0;
         self.main_ctx_va = 0;
         self.patch_ctx_va = 0;
+        self.zcull_ctx_va = 0;
+        self.zcull_bound = false;
         self.instance_dma.take();
         self.userd_dma.take();
         self.mthdbuf_dma.take();
@@ -224,6 +226,25 @@ impl HwChannel {
         }
         if !session.control(parent, CTRL_CHAN_STOP_CHANNEL, &mut [0]) {
             return false;
+        }
+        if self.zcull_bound {
+            // 621.47 14198d890 -> 14198d0e0(context, 0): detach the image
+            // before its owner goes away. The stock caller ignores the
+            // result, and the channel is destroyed below either way.
+            let mut unbind = nv_win_core::wddm_state::zcull_bind_params(client, parent, 0);
+            let detached = session.control(
+                subdevice,
+                nv_win_core::wddm_state::CTRL_INTERNAL_GR_CTXSW_ZCULL_BIND,
+                &mut unbind,
+            );
+            crate::klog::record(
+                b"GrZcOff",
+                u64::from(parent),
+                self.zcull_ctx_va,
+                u64::from(detached),
+                0,
+            );
+            self.zcull_bound = false;
         }
         if graphics {
             let mut eviction = [0u8; 20];

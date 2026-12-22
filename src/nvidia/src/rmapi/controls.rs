@@ -1129,19 +1129,23 @@ pub(super) fn dispatch_registered(
             NvStatus::OK
         }
         0x2080_1207 => {
-            // NV2080_CTRL_CMD_GR_CTXSW_ZCULL_BIND (24 B): { hClient, hChannel, vMemPtr: u64, zcullMode, pad }.
+            // NV2080_CTRL_CMD_GR_CTXSW_PM_MODE. The 621.47 export record
+            // 140ee1ae0 gives 18h bytes. Host RM (1403e7d30) resolves the
+            // channel and then forwards the control. No D3D client sends it
+            // (621.47 Steel Nomad transcript). `0x0100_016d` is its only
+            // miniport-side issuer (141912220). Answered locally.
             if params.len() < 24 {
-                return NvStatus::INVALID_ARGUMENT;
-            }
-            let zcull_mode = rd32(params, 0x10);
-            if zcull_mode > 3 {
                 return NvStatus::INVALID_ARGUMENT;
             }
             NvStatus::OK
         }
         0x2080_1208 => {
-            // NV2080_CTRL_CMD_GR_SET_CTXSW_ZCULL_MODE (12 B)
-            if params.len() < 12 {
+            // NV2080_CTRL_CMD_GR_CTXSW_ZCULL_BIND (18h, export record 140ee1b00):
+            // { hClient, hChannel, vMemPtr: u64, zcullMode }. The miniport
+            // issues the bind for its own channels (`HwExec::bind_gr_zcull`,
+            // 621.47 14198d0e0). A client-issued bind is answered locally and
+            // does not reach the firmware. The 621.47 D3D UMD sends none.
+            if params.len() < 24 {
                 return NvStatus::INVALID_ARGUMENT;
             }
             NvStatus::OK
