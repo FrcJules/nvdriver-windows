@@ -1,5 +1,81 @@
 # nvdriver-windows Performance Scoreboard
 
+## Paired suite: `nvdriver_wddm.sys` `20.0.16.2519` vs. stock NVIDIA `32.0.16.2147`, 2026-12-22
+
+Four built-in benchmarks on the same physical RTX 5090 (`GB202`), Windows 11 Pro x64 (`26300`), KVM/VFIO guest (Ryzen 9 9950X, 16 vCPU, 16 GiB). The kernel driver is the only variable: both use the stock user-mode driver `32.0.16.2147` from `nv_dispi.inf_amd64_da51e5796702c926`, and nvdriver was installed over a complete stock install so the `System32` NVAPI/NVML loaders match it.
+
+| Workload | Stock median | nvdriver median | nvdriver / stock |
+|---|---:|---:|:---:|
+| Cyberpunk 2077 2.51 (CPU-bound) | 67.56 FPS | 70.35 FPS | **1.041×** |
+| Black Myth: Wukong Benchmark Tool | 121 FPS | 100 FPS | **0.826×** |
+| 3DMark Steel Nomad (DX12) | 141.48 FPS | 119.15 FPS | **0.842×** |
+| 3DMark Solar Bay Extreme (DX12 ray tracing) | 360.03 FPS | 275.58 FPS | **0.765×** |
+
+### Method
+
+- **Why these four.** Each has a built-in, deterministic run with its own report, so no input timing or scene choice is involved. Together they cover a CPU-limited game (Cyberpunk at ~70 FPS, where kernel submission overhead shows), a GPU-limited UE5 game (Nanite/Lumen), a GPU-limited 4K rasterization test and a ray-tracing test. All four are Direct3D 12: the Vulkan variant of Solar Bay Extreme does not run on nvdriver yet ([#130](https://github.com/nvdriver/nvdriver-windows/issues/130)); its stock result is recorded below.
+- **Runs.** Per driver: cold boot, then for each workload one discarded warm-up run (shader caches; also the only run with screenshots) and three scored runs, 20 s apart. The same script (`suite.ps1`, session 1, no capture or telemetry during scored runs) drove both drivers. Median of the three run averages is reported; spread is (max − min) / median.
+- **Display.** MTT Virtual Display Driver 1920×1080 60 Hz as the only active display on both drivers. On stock the TV attached to the card's HDMI output was detached so that both drivers present to the same display; the suite refuses to start otherwise.
+- **Lows.** Cyberpunk and 3DMark: 1,000 / frame time at ascending index ⌊0.99 × N⌋ from the game's `frames.csv` and 3DMark's per-frame timestamps. Wukong: the tool's own "Low 5th" (it reports whole FPS and writes no frame log).
+- **Settings.** Cyberpunk `UserSettings.json` SHA-256 `9C3416DBAD118E1FC4AB6D864A385E4C599115218FAF03F588464ED068A71B6E` and Wukong `GameUserSettings.ini` SHA-256 `D8B2B3712D7DC17D729222E6F43E97F6886289DC2F26C56BF9AECC714FAC505B` on both drivers. The game rewrites `UserSettings.json` on launch, so the binding check is [`compare_cyberpunk.py`](harness/compare_cyberpunk.py): all 58 comparable report fields match between the six scored runs. Wukong's upscaler is FSR because DLSS is not offered on nvdriver ([#129](https://github.com/nvdriver/nvdriver-windows/issues/129)); frame generation is off on both.
+- **Health.** No System display events (4101/4116/4117), no driver warnings and no application errors for `dwm.exe` or the benchmarks during either driver's suite; `LogonUI` absent throughout.
+- **Order.** Stock was measured twice (before and after the nvdriver passes). The table uses the later pass, driven by the same script revision as the nvdriver pass; the earlier pass is listed as a repeatability check.
+
+### Pure-Rust `nvdriver_wddm.sys` `20.0.16.2519` (`nvdriver_wddm.sys` SHA-256 `B798D3397B59147E05C474948BC84E156A6FCAB2C8E81D700015B4E07D0B48CE`)
+
+Boot `2026-12-22T15:00:02`, power plan Balanced, hardware scheduling default.
+
+| Workload | Averages (FPS) | Median average | Low | Spread | 3DMark score | Settings (identical on both drivers) |
+|---|---|---:|---|---:|---|---|
+| Cyberpunk 2077 2.51 (D3D12) | 70.28, 70.35, 70.60 | **70.35** | 57.14, 57.21, 57.60 → **57.21** (1% low) | 0.46% | — | 1920×1080 borderless, High preset, FSR 2 Quality (sharpness 0.5), ray tracing off, frame generation off, VSync off, uncapped |
+| Black Myth: Wukong Benchmark Tool 1.0.3.14649 (UE5 D3D12) | 100, 100, 100 | **100** | 89, 88, 89 → **89** (5th pct) | 0.00% | — | 1920×1080 borderless, Cinematic preset, FSR at 100% resolution, full ray tracing off, frame generation off, VSync off, uncapped |
+| 3DMark Steel Nomad 1.0 (D3D12) | 119.15, 118.55, 119.19 | **119.15** | 106.37, 104.92, 105.19 → **105.19** (1% low) | 0.54% | 11,914, 11,854, 11,919 → **11,914** | default run (3840×2160 render target), 3DMark 2.32.8919 |
+| 3DMark Solar Bay Extreme 1.0 (D3D12 + DXR) | 275.96, 275.58, 275.57 | **275.58** | 240.06, 241.83, 241.61 → **241.61** (1% low) | 0.14% | 39,462, 39,408, 39,406 → **39,408** | default run (2560×1440 render target, ray-traced reflections), rendering API DX12, 3DMark 2.32.8919 |
+
+### Stock NVIDIA `32.0.16.2147` (`nvlddmkm.sys` SHA-256 `65D6A3F5D8AF3955A3E7026FE650343C9C3101B94C14224164A9D27AF6E03774`)
+
+Boot `2026-12-22T11:38:36`, power plan Balanced, hardware scheduling default.
+
+| Workload | Averages (FPS) | Median average | Low | Spread | 3DMark score | Settings (identical on both drivers) |
+|---|---|---:|---|---:|---|---|
+| Cyberpunk 2077 2.51 (D3D12) | 67.56, 66.31, 68.65 | **67.56** | 55.52, 55.16, 56.59 → **55.52** (1% low) | 3.47% | — | 1920×1080 borderless, High preset, FSR 2 Quality (sharpness 0.5), ray tracing off, frame generation off, VSync off, uncapped |
+| Black Myth: Wukong Benchmark Tool 1.0.3.14649 (UE5 D3D12) | 122, 121, 120 | **121** | 109, 108, 107 → **108** (5th pct) | 1.65% | — | 1920×1080 borderless, Cinematic preset, FSR at 100% resolution, full ray tracing off, frame generation off, VSync off, uncapped |
+| 3DMark Steel Nomad 1.0 (D3D12) | 141.48, 141.63, 140.87 | **141.48** | 121.98, 121.36, 121.64 → **121.64** (1% low) | 0.54% | 14,147, 14,162, 14,087 → **14,147** | default run (3840×2160 render target), 3DMark 2.32.8919 |
+| 3DMark Solar Bay Extreme 1.0 (D3D12 + DXR) | 357.79, 360.03, 361.86 | **360.03** | 252.79, 253.52, 254.51 → **253.52** (1% low) | 1.13% | 51,164, 51,483, 51,745 → **51,483** | default run (2560×1440 render target, ray-traced reflections), rendering API DX12, 3DMark 2.32.8919 |
+
+### Repeatability and build history, same day and method
+
+Medians of three scored runs per pass. Each nvdriver build was cold-booted before its pass.
+
+| Pass | Cyberpunk 2077 (FPS) | Wukong (FPS) | Steel Nomad | Solar Bay Extreme DX12 |
+|---|---:|---:|---:|---:|
+| Stock `32.0.16.2147`, first pass | 68.37 | 123 | 14,195 (141.96 FPS) | — |
+| Stock `32.0.16.2147`, second pass (used above) | 67.56 | 121 | 14,147 (141.48 FPS) | 51,483 (360.03 FPS) |
+| nvdriver `20.0.16.2516` (Vulkan enumeration fix; ZCull unbound) | 68.49 | 97 | 11,397 (113.98 FPS) | 36,585 (255.84 FPS) |
+| nvdriver `20.0.16.2518` (per-context ZCull image bound, in video memory) | 69.46 | 97 | 11,458 (114.58 FPS) | 36,485 (255.15 FPS) |
+| nvdriver `20.0.16.2519` (GR main image in video memory; used above) | 70.35 | 100 | 11,914 (119.15 FPS) | 39,408 (275.58 FPS) |
+
+- The two stock passes differ by 1.2% (Cyberpunk), 1.7% (Wukong) and 0.3% (Steel Nomad). The first stock pass ran Solar Bay Extreme DX12 in a separate session (51,803; 362.27 FPS).
+- In the first stock pass Cyberpunk was launched without forcing foreground focus; later passes force and log it. The first nvdriver pass (`20.0.16.2513`, not listed) had the taskbar over the game for that reason and is excluded.
+- Binding ZCull (`2518`) is within run-to-run spread of `2516` in this suite. Moving the GR main image to video memory (`2519`) is worth 4.0% in Steel Nomad, 3.1% in Wukong and 8.0% in Solar Bay Extreme.
+- Stock telemetry during Steel Nomad (`nvidia-smi`, ~2 s samples, separate unscored run): 99–100% utilisation, 549–576 W, graphics clock 2610–2685 MHz. nvdriver `2513`: 98%, 545–568 W; graphics clock read from GSP-RM on `2518`: 2745–2775 MHz. The remaining gap is tracked in [#131](https://github.com/nvdriver/nvdriver-windows/issues/131).
+
+### Stock-only reference: 3DMark Solar Bay Extreme, Vulkan ray tracing
+
+| Driver | Scores | Median score | Averages (FPS) | 1% low | Spread |
+|---|---|---:|---|---:|---:|
+| Stock `32.0.16.2147` | 50,552, 50,623, 50,167 | **50,552** | 353.51, 354.01, 350.82 | 273.92 | 0.90% |
+
+Not paired: on nvdriver `20.0.16.2519` the 621.47 Vulkan ICD enumerates the RTX 5090 with the ray tracing extensions, but `vkCreateDevice` faults inside the ICD, so 3DMark cannot start the test ([#130](https://github.com/nvdriver/nvdriver-windows/issues/130)).
+
+### Reproducing
+
+[`harness/paired_suite.ps1`](harness/paired_suite.ps1) drives the four workloads in the interactive session and [`harness/summarize_suite.py`](harness/summarize_suite.py) computes the medians, lows and spreads from the game reports and `.3dmark-result` files. Machine-readable summaries of the passes above are in [`results/2026-12-22/`](results/2026-12-22/).
+
+## Earlier measurements
+
+The sections below predate the paired suite. They used other driver builds, the 621.01 user-mode driver, different settings or scenes, and are kept as a record only.
+
 ## MTT Virtual Display Driver at 1920×1080
 
 ### Pure-Rust `nvdriver_wddm.sys` `v0.3.0` (`be5ec90` / `20.0.16.2512`, SHA-256 `5373086A...`), 2026-12-22

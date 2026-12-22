@@ -1,0 +1,255 @@
+{
+ "dir": "nvdriver-C",
+ "cp": {
+  "runs": [
+   {
+    "avg": 69.74224853515625,
+    "min": 59.837242126464844,
+    "max": 86.14080810546875,
+    "frames": 4481,
+    "seconds": 64.25086975097656,
+    "low1": 56.75368898978433,
+    "preset": "High",
+    "fsr2": true,
+    "res": "1920x1080",
+    "gpu": "NVIDIA GeForce RTX 5090 (nvdriver-windows)",
+    "drv": "Nvidia v 62147 [r621_44]",
+    "vram": 30720
+   },
+   {
+    "avg": 68.94943237304688,
+    "min": 59.20627975463867,
+    "max": 82.533447265625,
+    "frames": 4430,
+    "seconds": 64.24998474121094,
+    "low1": 55.89714924538848,
+    "preset": "High",
+    "fsr2": true,
+    "res": "1920x1080",
+    "gpu": "NVIDIA GeForce RTX 5090 (nvdriver-windows)",
+    "drv": "Nvidia v 62147 [r621_44]",
+    "vram": 30720
+   },
+   {
+    "avg": 69.46461486816406,
+    "min": 59.495479583740234,
+    "max": 86.16678619384766,
+    "frames": 4464,
+    "seconds": 64.26293182373047,
+    "low1": 56.59309564233163,
+    "preset": "High",
+    "fsr2": true,
+    "res": "1920x1080",
+    "gpu": "NVIDIA GeForce RTX 5090 (nvdriver-windows)",
+    "drv": "Nvidia v 62147 [r621_44]",
+    "vram": 30720
+   }
+  ],
+  "avg": {
+   "values": [
+    69.74224853515625,
+    68.94943237304688,
+    69.46461486816406
+   ],
+   "median": 69.46461486816406,
+   "spread_pct": 1.1413237712669249
+  },
+  "low1": {
+   "values": [
+    56.75368898978433,
+    55.89714924538848,
+    56.59309564233163
+   ],
+   "median": 56.59309564233163,
+   "spread_pct": 1.51350572834746
+  },
+  "score": null
+ },
+ "sn": {
+  "runs": [
+   {
+    "score": 11451,
+    "avg": 114.51,
+    "kind": "SteelNomadDx12",
+    "frames": 6873,
+    "low1": 100.82461538461538,
+    "app": "2.32.8919 s64"
+   },
+   {
+    "score": 11458,
+    "avg": 114.58,
+    "kind": "SteelNomadDx12",
+    "frames": 6877,
+    "low1": 101.05782575173477,
+    "app": "2.32.8919 s64"
+   },
+   {
+    "score": 11486,
+    "avg": 114.86,
+    "kind": "SteelNomadDx12",
+    "frames": 6893,
+    "low1": 101.74422666407918,
+    "app": "2.32.8919 s64"
+   }
+  ],
+  "avg": {
+   "values": [
+    114.51,
+    114.58,
+    114.86
+   ],
+   "median": 114.58,
+   "spread_pct": 0.3054634316634616
+  },
+  "low1": {
+   "values": [
+    100.82461538461538,
+    101.05782575173477,
+    101.74422666407918
+   ],
+   "median": 101.05782575173477,
+   "spread_pct": 0.9099852214542702
+  },
+  "score": {
+   "values": [
+    11451,
+    11458,
+    11486
+   ],
+   "median": 11458,
+   "spread_pct": 0.30546343166346657
+  }
+ },
+ "sbe": {
+  "runs": [],
+  "avg": null,
+  "low1": null,
+  "score": null
+ },
+ "sbedx": {
+  "runs": [
+   {
+    "score": 36485,
+    "avg": 255.15,
+    "kind": "SolarBayDX12Extreme",
+    "frames": 15298,
+    "low1": 215.57894736842104,
+    "app": "2.32.8919 s64"
+   },
+   {
+    "score": 36575,
+    "avg": 255.77,
+    "kind": "SolarBayDX12Extreme",
+    "frames": 15333,
+    "low1": 217.3665008291874,
+    "app": "2.32.8919 s64"
+   },
+   {
+    "score": 36450,
+    "avg": 254.9,
+    "kind": "SolarBayDX12Extreme",
+    "frames": 15283,
+    "low1": 216.64793388429752,
+    "app": "2.32.8919 s64"
+   }
+  ],
+  "avg": {
+   "values": [
+    255.15,
+    255.77,
+    254.9
+   ],
+   "median": 255.15,
+   "spread_pct": 0.3409758965314538
+  },
+  "low1": {
+   "values": [
+    215.57894736842104,
+    217.3665008291874,
+    216.64793388429752
+   ],
+   "median": 216.64793388429752,
+   "spread_pct": 0.8250960111722171
+  },
+  "score": {
+   "values": [
+    36485,
+    36575,
+    36450
+   ],
+   "median": 36485,
+   "spread_pct": 0.3426065506372482
+  }
+ },
+ "wk": {
+  "runs": [
+   {
+    "avg": 97,
+    "low5": 86,
+    "max": 124,
+    "min": 59,
+    "vram_gb": 4.8,
+    "sampling": "FSR",
+    "fg": "Off"
+   },
+   {
+    "avg": 97,
+    "low5": 86,
+    "max": 121,
+    "min": 59,
+    "vram_gb": 4.8,
+    "sampling": "FSR",
+    "fg": "Off"
+   },
+   {
+    "avg": 97,
+    "low5": 86,
+    "max": 123,
+    "min": 58,
+    "vram_gb": 4.9,
+    "sampling": "FSR",
+    "fg": "Off"
+   }
+  ],
+  "avg": {
+   "values": [
+    97,
+    97,
+    97
+   ],
+   "median": 97,
+   "spread_pct": 0.0
+  },
+  "low5": {
+   "values": [
+    86,
+    86,
+    86
+   ],
+   "median": 86,
+   "spread_pct": 0.0
+  }
+ },
+ "meta": {
+  "label": "nvdriver-C",
+  "started": "2026-12-22T13:47:10.0902549-08:00",
+  "gpu": "NVIDIA GeForce RTX 5090 (nvdriver-windows)",
+  "driver_version": "20.0.16.2518",
+  "boot": "2026-12-22T13:44:58.5000000-08:00",
+  "os": "10.0.26300",
+  "display": "DISP \\\\.\\DISPLAY2 adapter='Virtual Display Driver' flags=0x5 attached=True primary=True monitor='Generic PnP Monitor' MONITOR\\MTT1337\\{4d36e96e-e325-11ce-bfc1-08002be10318}\\0014 1920x1080@60 pos=0,0",
+  "kmd": "nvdriver_wddm C:\\WINDOWS\\system32\\DriverStore\\FileRepository\\nvdriver_wddm.inf_amd64_c724b60a38040f93\\nvdriver_wddm.sys sha256=D63320B0FE88E9990E8B7AE044DED447E5F8EFE1EBE6501BC153F21F9ACA4A44",
+  "umd": "C:\\WINDOWS\\System32\\DriverStore\\FileRepository\\nv_dispi.inf_amd64_da51e5796702c926\\nvldumdx.dll",
+  "cp_settings_sha256": "9AB21D334B46C1676821FD15EE366B463F758E90555A8CC83F9D609484ECD10C",
+  "wk_settings_sha256": "D8B2B3712D7DC17D729222E6F43E97F6886289DC2F26C56BF9AECC714FAC505B",
+  "hags": null,
+  "power_plan": "Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced)",
+  "nvidia_smi": "621.71, 32607 MiB, 33.20, 11.61 W, 2407 MHz, P8"
+ },
+ "events": {
+  "logonui": 0,
+  "system_display_events": [],
+  "finished": "2026-12-22T14:31:24.4282078-08:00",
+  "app_errors": []
+ }
+}

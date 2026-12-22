@@ -21,31 +21,38 @@
 **A 100% Rust (`#![no_std]`), clean-room, open-source NVIDIA WDDM 3.3 kernel-mode driver (`nvdriver_wddm.sys`) for Windows — built on the architecture and hardware research of [`nvdriver/nvdriver`](https://github.com/nvdriver/nvdriver).**
 
 > **Project Status: Alpha Release ([`v0.3.0`](https://github.com/nvdriver/nvdriver-windows/releases/tag/v0.3.0) · WDDM 3.3 `20.0.16.2511`) — Installable (`.msi`) & Live-Verified on RTX 5090**
-> `nvdriver_wddm.sys` is **installable today** via our standard Windows Installer (**`.msi`**) or PowerShell installer ([`tools/install_driver.ps1`](tools/install_driver.ps1)) and is **live-verified on an NVIDIA GeForce RTX 5090 (`GB202`)** running **D3D12 & D3D11 3D games** (Cyberpunk 2077 2.51, Black Myth: Wukong, Togges, Untitled Goose Game, Wobbly Life), CUDA 13.5 (`llama.cpp`), ONNX Runtime CUDA/cuDNN 9, DirectML/Windows ML (D3D12), Vulkan 1.4, OpenGL 4.6, hardware NVDEC (H.264/HEVC/AV1), **unlocked concurrent NVENC (10/10 sessions)**, and full `nvidia-smi` telemetry (`0 ERR!`).
+> `nvdriver_wddm.sys` is **installable today** via our standard Windows Installer (**`.msi`**) or PowerShell installer ([`tools/install_driver.ps1`](tools/install_driver.ps1)) and is **live-verified on an NVIDIA GeForce RTX 5090 (`GB202`)** running **D3D12 & D3D11 3D games and benchmarks** (Cyberpunk 2077 2.51, Black Myth: Wukong, 3DMark Steel Nomad and Solar Bay Extreme incl. DXR ray tracing, Togges, Untitled Goose Game, Wobbly Life), CUDA 13.5 (`llama.cpp`), ONNX Runtime CUDA/cuDNN 9, DirectML/Windows ML (D3D12), OpenGL 4.6, Vulkan 1.4 device enumeration, hardware NVDEC (H.264/HEVC/AV1), **unlocked concurrent NVENC (10/10 sessions)**, and full `nvidia-smi` telemetry (`0 ERR!`).
 >
-> **Honest alpha caveats:** Bare-metal HDMI/DP monitor scanout and non-`GB202` live Windows silicon bring-up are still in active development — see [Known Limitations](#known-limitations) below.
+> **Honest alpha caveats:** GPU-bound workloads currently reach 77–84% of the stock driver's frame rate ([paired benchmarks](#paired-benchmarks-nvdriver_wddmsys-vs-stock-nvidia-62147)), Vulkan device creation and DLSS do not work yet, and bare-metal HDMI/DP monitor scanout and non-`GB202` live Windows silicon bring-up are still in active development — see [Known Limitations](#known-limitations) below.
 
 ---
 
-## Live RTX 5090 In-World Screenshots & Comparative Benchmarks
+## Paired Benchmarks: `nvdriver_wddm.sys` vs. Stock NVIDIA `621.47`
 
-All screenshots and benchmarks below were captured live on a physical **NVIDIA GeForce RTX 5090 (`GB202`, 32 GiB GDDR7)** running Windows 11 Pro x64 (KVM/VFIO, 1920×1080 60 Hz MTT) on pure `#![no_std]` Rust **`nvdriver_wddm.sys`** with **zero TDRs, zero DWM restarts, and zero System display errors**.
+Four built-in, deterministic benchmarks, each run on **both kernel drivers on the same machine**: a physical **NVIDIA GeForce RTX 5090 (`GB202`, 32 GiB)** passed through to a Windows 11 Pro x64 guest (KVM/VFIO, Ryzen 9 9950X, 16 vCPU, 16 GiB). Both drivers use the same NVIDIA user-mode driver (`621.47`), the same settings files and the same single 1920×1080 60 Hz display, so the kernel driver is the only variable. Every number is the median of three scored runs after one discarded warm-up. Neither driver produced a TDR, a display error or an application error during the runs.
 
-[![Cyberpunk 2077 2.51 rendered live on pure-Rust nvdriver_wddm.sys 20.0.16.2511 (RTX 5090, 71.49 FPS median — 1.025x stock NVIDIA 621.01)](assets/cyberpunk-2511.png)](assets/cyberpunk-2511.png)
+<p align="center">
+  <img src="assets/bench-paired-2519.svg" width="880" alt="Paired benchmark results: nvdriver_wddm.sys 20.0.16.2519 relative to stock NVIDIA 621.47 on an RTX 5090" />
+</p>
 
-| **Black Myth: Wukong** (UE5 D3D12 · 1080p Cinematic · `91 FPS` avg) | **Untitled Goose Game** (Unity D3D11 · `nvdriver` `2458`) |
+| Benchmark | API · what limits it | Stock NVIDIA `32.0.16.2147` | `nvdriver_wddm.sys` `20.0.16.2519` | nvdriver / stock |
+|---|---|---:|---:|:---:|
+| **Cyberpunk 2077 2.51** | D3D12 · CPU-bound (~70 FPS) | 67.56 FPS (1% low 55.52) | **70.35 FPS** (1% low 57.21) | **1.04×** |
+| **Black Myth: Wukong** | UE5 D3D12 · GPU-bound | 121 FPS (5th pct 108) | **100 FPS** (5th pct 89) | **0.83×** |
+| **3DMark Steel Nomad** | D3D12 · GPU-bound | 141.48 FPS (1% low 121.64) · score 14,147 | **119.15 FPS** (1% low 105.19) · score 11,914 | **0.84×** |
+| **3DMark Solar Bay Extreme** | D3D12 + DXR · GPU-bound, ray tracing | 360.03 FPS (1% low 253.52) · score 51,483 | **275.58 FPS** (1% low 241.61) · score 39,408 | **0.77×** |
+
+**How to read this.** Where the CPU sets the frame rate (Cyberpunk 2077 at these settings), the pure-Rust driver is level with stock or slightly ahead (1.04×). Where the GPU sets it, nvdriver currently delivers 83–84% of stock in rasterization and 77% in the ray-traced test, at the same utilisation and power draw: each frame costs more GPU time. Closing that gap is tracked in [#131](https://github.com/nvdriver/nvdriver-windows/issues/131). Settings, per-run values, spreads, driver hashes and the method are in [perf/scoreboard.md](perf/scoreboard.md).
+
+Every screenshot below was captured during the warm-up run of that benchmark on `nvdriver_wddm.sys` `20.0.16.2519`.
+
+| **Cyberpunk 2077 2.51** · D3D12 · 1080p High | **Black Myth: Wukong** · UE5 D3D12 · 1080p Cinematic |
 |---|---|
-| [![Black Myth: Wukong UE5 temple gate rendered live on pure-Rust nvdriver_wddm.sys v0.3.0 (RTX 5090, 1080p Cinematic, 91 FPS)](assets/wukong-2512.png)](assets/wukong-2512.png) | [![Untitled Goose Game garden path rendered on nvdriver_wddm.sys 2458](assets/goose-2458.png)](assets/goose-2458.png) |
+| [![Cyberpunk 2077 built-in benchmark running on nvdriver_wddm.sys 20.0.16.2519 (RTX 5090)](assets/bench-cyberpunk-2519.jpg)](assets/bench-cyberpunk-2519.jpg) | [![Black Myth: Wukong Benchmark Tool running on nvdriver_wddm.sys 20.0.16.2519 (RTX 5090)](assets/bench-wukong-2519.jpg)](assets/bench-wukong-2519.jpg) |
+| **3DMark Steel Nomad** · D3D12 · 4K render | **3DMark Solar Bay Extreme** · D3D12 ray tracing |
+| [![3DMark Steel Nomad running on nvdriver_wddm.sys 20.0.16.2519 (RTX 5090)](assets/bench-steel-nomad-2519.jpg)](assets/bench-steel-nomad-2519.jpg) | [![3DMark Solar Bay Extreme (DX12 ray tracing) running on nvdriver_wddm.sys 20.0.16.2519 (RTX 5090)](assets/bench-solar-bay-extreme-2519.jpg)](assets/bench-solar-bay-extreme-2519.jpg) |
 
-### Current Uncapped Gaming Benchmarks (`nvdriver_wddm.sys` `v0.3.0` vs. Stock NVIDIA `621.01`)
-
-Only **uncapped** current results are shown below (full experiment logs and historical baselines are archived in [perf/scoreboard.md](perf/scoreboard.md) and [perf/optimization_status.md](perf/optimization_status.md)).
-
-| Game & API | Stock NVIDIA `621.01` | `nvdriver_wddm.sys` (`v0.3.0`) | Notes |
-|---|---:|---:|---|
-| **Cyberpunk 2077 2.51** (D3D12, `SUITE`: 1080p High + FSR2 Quality 0.5) | 69.75 FPS (`57.44` 1% low) | **71.49 FPS** (**`57.97`** 1% low) | **1.025× stock avg** & higher 1% low (3-repeat median `70.46 / 71.49 / 71.61`, `1.61%` spread; verified via [`compare_cyberpunk.py`](perf/harness/compare_cyberpunk.py)) |
-| **Black Myth: Wukong** (UE5 D3D12, 1080p Cinematic, SR 100, FG On, RT Off) | — *(not yet paired)* | **91 FPS** (**`82`** 5th pct · `111` max) | Built-in Benchmark Tool (`NVIDIA GeForce RTX 5090 (nvdriver-windows)`, single run; [official scorecard](assets/wukong-2512-results.png)) |
-| **Togges** (UE4 D3D12, 1080p uncapped `sync=0`) | 744.71–791.11 FPS (`557.88–619.08` 1% low, Walk tutorial) | **797.78 FPS** (**`633.07`** 1% low, title/menu) · **789.94 FPS** (**`627.08`** 1% low, `SAVE B` 3D intro) | 3-repeat medians (`0.512%` / `2.125%` spread); stock baseline was measured at the Walk tutorial (different scene) |
+**Not yet at parity with stock** (each has an issue): DLSS is not offered to games, so Wukong runs FSR on both drivers ([#129](https://github.com/nvdriver/nvdriver-windows/issues/129)); the Vulkan ICD enumerates the GPU but device creation fails, so the Vulkan variant of Solar Bay Extreme (stock: 50,552) cannot run yet ([#130](https://github.com/nvdriver/nvdriver-windows/issues/130)); used-VRAM, clock and version reporting differ ([#132](https://github.com/nvdriver/nvdriver-windows/issues/132)).
 
 ---
 
@@ -99,7 +106,7 @@ Measured live on **Windows 11 x64 (KVM/VFIO passthrough)** with **GeForce RTX 50
 | **Inbox Windows ML (D3D12)** | `Windows.AI.MachineLearning` (`verify_all_gpu.ps1`) | **`63.29 ms`** · `cos_sim = 1.00000000` (PASS) |
 | **NVDEC Hardware Decode** | `nvcuvid.dll` capability & decoder probe | **H.264 / HEVC / AV1** (`2x NVDEC`, up to `8192×8192`) |
 | **NVENC Hardware Encode (Unlocked)** | `nvEncodeAPI64.dll` concurrent session stress test | **10 / 10 concurrent sessions** (GeForce consumer cap bypassed) |
-| **Vulkan 1.4 & OpenGL 4.6** | `vkCreateInstance` / `vkEnumeratePhysicalDevices` & WGL probe | **Live RTX 5090 enumeration** (`physical_devices = 1`) |
+| **Vulkan 1.4 & OpenGL 4.6** | `vkCreateInstance` / `vkEnumeratePhysicalDevices` & WGL probe | **Live RTX 5090 enumeration** (`physical_devices = 1`, ray tracing extensions listed with the 621.47 ICD on `20.0.16.2519`); `vkCreateDevice` does not succeed yet ([#130](https://github.com/nvdriver/nvdriver-windows/issues/130)) |
 | **`nvidia-smi` / NVML** | `nvidia-smi` + `nvidia-smi -q` | **`0 ERR!`** · Bus-Id `00000000:06:00.0` · clock fields include fixed defaults and cannot establish operating frequencies |
 | **Kernel Hygiene Gate** | `.\tools\validate_all.ps1` | **6 / 6 PASS** · `ntoskrnl.exe` + `HAL.dll` only · max stack `984 B <= 1024 B` · `0` SIMD/FP · `294/294` miniport tests · `104` WDDM callbacks · `FORCE_INTEGRITY` |
 
@@ -139,7 +146,7 @@ Every discrete NVIDIA GPU series this driver targets, ordered newest (Rubin) to 
 | **Blackwell Datacenter** (`GB300`, `GB200`, `B300`, `B200`, `B100`) | Blackwell 1 (`GB100`/`GB102`) | <img src="assets/dial-25.svg" width="16" height="16" alt="25%" /> | <img src="assets/dial-25.svg" width="16" height="16" alt="25%" /> | <img src="assets/dial-25.svg" width="16" height="16" alt="25%" /> | `n/a` | *awaiting HW* |
 | **RTX PRO Blackwell Server** (`RTX PRO 6000 Blackwell Server`) | Blackwell 2 (`GB202`) | <img src="assets/dial-25.svg" width="16" height="16" alt="25%" /> | <img src="assets/dial-25.svg" width="16" height="16" alt="25%" /> | <img src="assets/dial-25.svg" width="16" height="16" alt="25%" /> | `n/a` | *awaiting HW* |
 | **RTX PRO Blackwell Workstation** (`6000`-`500`, Desktop & Laptop) | Blackwell 2 (`GB202`-`GB207`) | <img src="assets/dial-25.svg" width="16" height="16" alt="25%" /> | <img src="assets/dial-25.svg" width="16" height="16" alt="25%" /> | <img src="assets/dial-25.svg" width="16" height="16" alt="25%" /> | <img src="assets/dial-25.svg" width="16" height="16" alt="25%" /> | *awaiting HW* |
-| **GeForce RTX 50 Series** (`5090`-`5050`, Desktop & Laptop; `GB10`) | Blackwell 2 (`GB202`-`GB207`/`GB10B`) | <img src="assets/dial-100.svg" width="16" height="16" alt="100%" /> | <img src="assets/dial-100.svg" width="16" height="16" alt="100%" /> | <img src="assets/dial-75.svg" width="16" height="16" alt="75%" /> | <img src="assets/dial-25.svg" width="16" height="16" alt="25%" /> | *RTX 5090 live; gaming TBD* |
+| **GeForce RTX 50 Series** (`5090`-`5050`, Desktop & Laptop; `GB10`) | Blackwell 2 (`GB202`-`GB207`/`GB10B`) | <img src="assets/dial-100.svg" width="16" height="16" alt="100%" /> | <img src="assets/dial-100.svg" width="16" height="16" alt="100%" /> | <img src="assets/dial-75.svg" width="16" height="16" alt="75%" /> | <img src="assets/dial-25.svg" width="16" height="16" alt="25%" /> | *RTX 5090: 1.04× CPU-bound, 0.77–0.84× GPU-bound* |
 | **Hopper Datacenter** (`GH200`, `H200`, `H100`, `H800`, `H20`) | Hopper (`GH100`) | <img src="assets/dial-25.svg" width="16" height="16" alt="25%" /> | <img src="assets/dial-25.svg" width="16" height="16" alt="25%" /> | <img src="assets/dial-25.svg" width="16" height="16" alt="25%" /> | `n/a` | *awaiting HW* |
 | **Ada Datacenter Headless** (`L20`, `L4`, `L2`) | Ada (`AD104`/`AD107`) | <img src="assets/dial-25.svg" width="16" height="16" alt="25%" /> | <img src="assets/dial-25.svg" width="16" height="16" alt="25%" /> | <img src="assets/dial-25.svg" width="16" height="16" alt="25%" /> | `n/a` | *awaiting HW* |
 | **Ada Workstation & Display Datacenter** (`L40S`, `L40`, `RTX 6000`-`500 Ada`) | Ada (`AD102`-`AD107`) | <img src="assets/dial-25.svg" width="16" height="16" alt="25%" /> | <img src="assets/dial-25.svg" width="16" height="16" alt="25%" /> | <img src="assets/dial-25.svg" width="16" height="16" alt="25%" /> | <img src="assets/dial-25.svg" width="16" height="16" alt="25%" /> | *awaiting HW* |
@@ -175,7 +182,10 @@ Notes:
 
 ## Known Limitations
 
-- **3D Gaming & D3D12 Depth/Stencil (`ZCull`):** D3D12 compute, DirectML, and Windows ML run live on RTX 5090, and D3D12 games render correctly with a per-context ZCull image bound (`CTXSW_ZCULL_BIND`, `0x2080_1208`), but GPU-bound workloads still run about 18% slower than stock (Steel Nomad 11,6xx vs 14,1xx).
+- **GPU-bound performance:** D3D12 games and 3DMark render correctly, with the per-context ZCull image bound (`0x2080_1208`) and the GR main image in video memory as on stock, but GPU-limited workloads run at 77–84% of stock 621.47 ([#131](https://github.com/nvdriver/nvdriver-windows/issues/131)).
+- **Vulkan:** the 621.47 Vulkan ICD enumerates the GPU, but device creation fails, so Vulkan applications do not run yet ([#130](https://github.com/nvdriver/nvdriver-windows/issues/130)).
+- **DLSS:** not offered to games yet, even when the user's own NVIDIA package is installed ([#129](https://github.com/nvdriver/nvdriver-windows/issues/129)).
+- **Telemetry parity:** `nvidia-smi` reports 0 MiB used memory, fixed clocks and a different driver version than stock, and games see 30,720 MiB of VRAM instead of 32,187 MiB ([#132](https://github.com/nvdriver/nvdriver-windows/issues/132), [#133](https://github.com/nvdriver/nvdriver-windows/issues/133)).
 - **Physical Display Scanout:** WDDM 3.3 VidPn / MPO3 / VRR / HDR DDIs are implemented and unit-tested, but bare-metal HDMI/DisplayPort monitor scanout has not yet been hardware-verified (current CI/bring-up uses KVM/VFIO RTX 5090 passthrough).
 - **Test-Signing Required:** Pre-WHQL alpha releases require `bcdedit /set testsigning on` (with Secure Boot disabled).
 - **Multi-GPU Hardware Testing:** Live Windows silicon verification is currently RTX 5090 (`GB202`) only. Have an RTX 40/30/20 or GTX 10/900 card in a test VM? Open an issue with your bring-up logs!
@@ -205,7 +215,8 @@ flowchart TD
 - [x] **Phase 2 — Live Device Bring-Up, Telemetry, CUDA & Media (RTX 5090)**
   - Live GSP-RM boot, `nvidia-smi` / NVML (`0 ERR!`), CUDA 13.5 (`llama.cpp` `57.58 tok/s` w/ CUDA Graphs), ONNX Runtime CUDA/cuDNN 9, DirectML & Windows ML (D3D12), Vulkan 1.4 & OpenGL 4.6 enumeration, NVDEC (H.264/HEVC/AV1), and unlocked 10/10 concurrent NVENC.
 - [ ] **Phase 3 — Full 3D Gaming & Head-to-Head Benchmarks**
-  - Finalize live D3D12 `ZCull`/DSV, D3D11/Vulkan/OpenGL 3D rendering pipelines, and publish head-to-head Windows gaming benchmarks vs. proprietary `nvlddmkm.sys`.
+  - [x] Head-to-head, paired benchmarks vs. proprietary `nvlddmkm.sys` published ([perf/scoreboard.md](perf/scoreboard.md)).
+  - [ ] Close the GPU-bound gap to stock (#131), Vulkan device creation (#130), DLSS (#129), and D3D11/OpenGL 3D pipeline coverage.
 - [ ] **Phase 4 — Bare-Metal Display Scanout & Multi-Generation Hardware Verification**
   - Bare-metal HDMI/DP multi-monitor DWM/HDR/VRR verification, WHQL/EV signing path, and live Windows verification across Ada, Ampere, Turing, Volta, Pascal, and Maxwell hardware.
 
@@ -219,7 +230,7 @@ flowchart TD
 - [docs/GPU_BRINGUP_GUIDE.md](docs/GPU_BRINGUP_GUIDE.md): Safe Windows GPU bring-up via disposable VFIO Windows VMs, KDNET WinDbg debugging, and crash dump capture.
 - [docs/WDK_COMPAT.md](docs/WDK_COMPAT.md): Windows 10/11 WDDM & WDK compatibility rules and IRQL constraints.
 - [docs/OFFLINE_TESTING.md](docs/OFFLINE_TESTING.md) & [docs/REPLAY_TESTING.md](docs/REPLAY_TESTING.md): Offline unit/oracle testing and stock Windows driver replay methodology.
-- [AGENTS.md](AGENTS.md) & [CLAUDE.md](CLAUDE.md): Agent REA-first workflow, pure-Rust Windows kernel hygiene, safety rules, and PR review gate.
+- [AGENTS.md](AGENTS.md): Agent REA-first workflow, pure-Rust Windows kernel hygiene, safety rules, authorship rules, and PR review gate.
 - [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md) & [HANDOFF.md](HANDOFF.md): Contribution guidelines, private vulnerability reporting, and engineering log.
 
 ---

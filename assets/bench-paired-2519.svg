@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 412" width="880" height="412" role="img" aria-label="Paired benchmark results, nvdriver_wddm.sys relative to stock NVIDIA 621.47">
+<style>.t{font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;font-size:14px;font-weight:600;fill:#0b0b0b}.s{font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;font-size:12px;fill:#52514e}.v{font-family:-apple-system,Segoe UI,Helvetica,Arial,sans-serif;font-size:12px;font-weight:600;fill:#0b0b0b}.g{stroke:#52514e;stroke-opacity:.25;stroke-width:1}.a{fill:#2a78d6}.b{fill:#5f9800}@media (prefers-color-scheme:dark){.t,.v{fill:#f0efec}.s{fill:#c3c2b7}.g{stroke:#c3c2b7}.a{fill:#3987e5}}</style>
+<rect class="a" x="250" y="14" width="12" height="12" rx="3"/><text class="s" x="268" y="24">Stock NVIDIA 621.47</text>
+<rect class="b" x="420" y="14" width="12" height="12" rx="3"/><text class="s" x="438" y="24">nvdriver_wddm.sys 20.0.16.2519</text>
+<text class="s" x="870" y="404" text-anchor="end">median of 3 runs per driver · bar length relative to stock</text>
+<line class="g" x1="250.0" y1="50" x2="250.0" y2="346"/>
+<text class="s" x="250.0" y="366" text-anchor="middle">0%</text>
+<line class="g" x1="359.1" y1="50" x2="359.1" y2="346"/>
+<text class="s" x="359.1" y="366" text-anchor="middle">25%</text>
+<line class="g" x1="468.2" y1="50" x2="468.2" y2="346"/>
+<text class="s" x="468.2" y="366" text-anchor="middle">50%</text>
+<line class="g" x1="577.3" y1="50" x2="577.3" y2="346"/>
+<text class="s" x="577.3" y="366" text-anchor="middle">75%</text>
+<line class="g" x1="686.4" y1="50" x2="686.4" y2="346"/>
+<text class="s" x="686.4" y="366" text-anchor="middle">100%</text>
+<text class="t" x="236" y="80" text-anchor="end">Cyberpunk 2077</text>
+<text class="s" x="236" y="98" text-anchor="end">D3D12 · 1080p High · CPU-bound</text>
+<path class="a" d="M250,64h432.4a4,4 0 0 1 4,4v12a4,4 0 0 1 -4,4h-432.4z"/>
+<text class="v" x="694.4" y="78">67.6 FPS</text>
+<path class="b" d="M250,86h450.4a4,4 0 0 1 4,4v12a4,4 0 0 1 -4,4h-450.4z"/>
+<text class="v" x="712.4" y="100">70.4 FPS  (1.04×)</text>
+<text class="t" x="236" y="154" text-anchor="end">Black Myth: Wukong</text>
+<text class="s" x="236" y="172" text-anchor="end">UE5 D3D12 · 1080p Cinematic</text>
+<path class="a" d="M250,138h432.4a4,4 0 0 1 4,4v12a4,4 0 0 1 -4,4h-432.4z"/>
+<text class="v" x="694.4" y="152">121 FPS</text>
+<path class="b" d="M250,160h356.6a4,4 0 0 1 4,4v12a4,4 0 0 1 -4,4h-356.6z"/>
+<text class="v" x="618.6" y="174">100 FPS  (0.83×)</text>
+<text class="t" x="236" y="228" text-anchor="end">3DMark Steel Nomad</text>
+<text class="s" x="236" y="246" text-anchor="end">D3D12 · 4K render</text>
+<path class="a" d="M250,212h432.4a4,4 0 0 1 4,4v12a4,4 0 0 1 -4,4h-432.4z"/>
+<text class="v" x="694.4" y="226">141.5 FPS</text>
+<path class="b" d="M250,234h363.5a4,4 0 0 1 4,4v12a4,4 0 0 1 -4,4h-363.5z"/>
+<text class="v" x="625.5" y="248">119.2 FPS  (0.84×)</text>
+<text class="t" x="236" y="302" text-anchor="end">3DMark Solar Bay Extreme</text>
+<text class="s" x="236" y="320" text-anchor="end">D3D12 ray tracing · 1440p render</text>
+<path class="a" d="M250,286h432.4a4,4 0 0 1 4,4v12a4,4 0 0 1 -4,4h-432.4z"/>
+<text class="v" x="694.4" y="300">360.0 FPS</text>
+<path class="b" d="M250,308h330.0a4,4 0 0 1 4,4v12a4,4 0 0 1 -4,4h-330.0z"/>
+<text class="v" x="592.0" y="322">275.6 FPS  (0.77×)</text>
+</svg>

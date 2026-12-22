@@ -1,0 +1,206 @@
+{
+ "dir": "stock-A",
+ "cp": {
+  "runs": [
+   {
+    "avg": 68.36737823486328,
+    "min": 59.155845642089844,
+    "max": 80.80024719238281,
+    "frames": 4393,
+    "seconds": 64.25579071044922,
+    "low1": 56.17977528089887,
+    "preset": "High",
+    "fsr2": true,
+    "res": "1920x1080",
+    "gpu": "NVIDIA GeForce RTX 5090",
+    "drv": "Nvidia v 62147 [r621_44]",
+    "vram": 32187
+   },
+   {
+    "avg": 69.00592041015625,
+    "min": 59.76285934448242,
+    "max": 80.65882110595703,
+    "frames": 4433,
+    "seconds": 64.2408676147461,
+    "low1": 56.81818181818181,
+    "preset": "High",
+    "fsr2": true,
+    "res": "1920x1080",
+    "gpu": "NVIDIA GeForce RTX 5090",
+    "drv": "Nvidia v 62147 [r621_44]",
+    "vram": 32187
+   },
+   {
+    "avg": 68.27142333984375,
+    "min": 59.315147399902344,
+    "max": 79.75308227539062,
+    "frames": 4386,
+    "seconds": 64.24356842041016,
+    "low1": 56.02240896358543,
+    "preset": "High",
+    "fsr2": true,
+    "res": "1920x1080",
+    "gpu": "NVIDIA GeForce RTX 5090",
+    "drv": "Nvidia v 62147 [r621_44]",
+    "vram": 32187
+   }
+  ],
+  "avg": {
+   "values": [
+    68.36737823486328,
+    69.00592041015625,
+    68.27142333984375
+   ],
+   "median": 68.36737823486328,
+   "spread_pct": 1.0743385065743978
+  },
+  "low1": {
+   "values": [
+    56.17977528089887,
+    56.81818181818181,
+    56.02240896358543
+   ],
+   "median": 56.17977528089887,
+   "spread_pct": 1.4164756811815673
+  },
+  "score": null
+ },
+ "sn": {
+  "runs": [
+   {
+    "score": 14195,
+    "avg": 141.96,
+    "kind": "SteelNomadDx12",
+    "frames": 8525,
+    "low1": 122.43998131714152,
+    "app": "2.32.8919 s64"
+   },
+   {
+    "score": 14233,
+    "avg": 142.34,
+    "kind": "SteelNomadDx12",
+    "frames": 8548,
+    "low1": 121.92744186046512,
+    "app": "2.32.8919 s64"
+   },
+   {
+    "score": 14122,
+    "avg": 141.23,
+    "kind": "SteelNomadDx12",
+    "frames": 8482,
+    "low1": 122.12625203820173,
+    "app": "2.32.8919 s64"
+   }
+  ],
+  "avg": {
+   "values": [
+    141.96,
+    142.34,
+    141.23
+   ],
+   "median": 141.96,
+   "spread_pct": 0.7819103972950223
+  },
+  "low1": {
+   "values": [
+    122.43998131714152,
+    121.92744186046512,
+    122.12625203820173
+   ],
+   "median": 122.12625203820173,
+   "spread_pct": 0.4196800017379294
+  },
+  "score": {
+   "values": [
+    14195,
+    14233,
+    14122
+   ],
+   "median": 14195,
+   "spread_pct": 0.7819654808030997
+  }
+ },
+ "sbe": {
+  "runs": [],
+  "avg": null,
+  "low1": null,
+  "score": null
+ },
+ "sbedx": {
+  "runs": [],
+  "avg": null,
+  "low1": null,
+  "score": null
+ },
+ "wk": {
+  "runs": [
+   {
+    "avg": 123,
+    "low5": 109,
+    "max": 160,
+    "min": 76,
+    "vram_gb": 5.2,
+    "sampling": "FSR",
+    "fg": "Off"
+   },
+   {
+    "avg": 123,
+    "low5": 109,
+    "max": 156,
+    "min": 80,
+    "vram_gb": 5.2,
+    "sampling": "FSR",
+    "fg": "Off"
+   },
+   {
+    "avg": 123,
+    "low5": 109,
+    "max": 153,
+    "min": 73,
+    "vram_gb": 5.2,
+    "sampling": "FSR",
+    "fg": "Off"
+   }
+  ],
+  "avg": {
+   "values": [
+    123,
+    123,
+    123
+   ],
+   "median": 123,
+   "spread_pct": 0.0
+  },
+  "low5": {
+   "values": [
+    109,
+    109,
+    109
+   ],
+   "median": 109,
+   "spread_pct": 0.0
+  }
+ },
+ "meta": {
+  "label": "stock-A",
+  "started": "2026-12-22T08:34:00.6927339-08:00",
+  "gpu": "NVIDIA GeForce RTX 5090",
+  "driver_version": "32.0.16.2147",
+  "boot": "2026-12-22T08:31:37.5000000-08:00",
+  "os": "10.0.26300",
+  "display": "DISP \\\\.\\DISPLAY5 adapter='Virtual Display Driver' flags=0x5 attached=True primary=True monitor='Generic PnP Monitor' MONITOR\\MTT1337\\{4d36e96e-e325-11ce-bfc1-08002be10318}\\0014 1920x1080@60 pos=0,0",
+  "kmd": "nvlddmkm C:\\WINDOWS\\system32\\DriverStore\\FileRepository\\nv_dispi.inf_amd64_da51e5796702c926\\nvlddmkm.sys sha256=65D6A3F5D8AF3955A3E7026FE650343C9C3101B94C14224164A9D27AF6E03774",
+  "umd": "C:\\WINDOWS\\System32\\DriverStore\\FileRepository\\nv_dispi.inf_amd64_da51e5796702c926\\nvldumdx.dll",
+  "cp_settings_sha256": "C3ED26AA0CF58E7C0BD533B1DB3D4FF1C0DAE1BCD5F83C91230C820008F8BCA8",
+  "wk_settings_sha256": "D8B2B3712D7DC17D729222E6F43E97F6886289DC2F26C56BF9AECC714FAC505B",
+  "hags": null,
+  "power_plan": "Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced)",
+  "nvidia_smi": "621.47, 32607 MiB, 38.73, 53.37 W, 2415 MHz, P0"
+ },
+ "events": {
+  "logonui": 0,
+  "system_display_events": [],
+  "finished": "2026-12-22T09:17:20.0208380-08:00",
+  "app_errors": []
+ }
+}
