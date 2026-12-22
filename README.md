@@ -175,7 +175,7 @@ Notes:
 
 ## Known Limitations
 
-- **3D Gaming & D3D12 Depth/Stencil (`ZCull`):** D3D12 compute, DirectML, and Windows ML run live on RTX 5090, while full 3D gaming with hardware depth/stencil (`ClearDepthStencilView` / `CTXSW_ZCULL_BIND`) is still being finalized.
+- **3D Gaming & D3D12 Depth/Stencil (`ZCull`):** D3D12 compute, DirectML, and Windows ML run live on RTX 5090, and D3D12 games render correctly with a per-context ZCull image bound (`CTXSW_ZCULL_BIND`, `0x2080_1208`), but GPU-bound workloads still run about 18% slower than stock (Steel Nomad 11,6xx vs 14,1xx).
 - **Physical Display Scanout:** WDDM 3.3 VidPn / MPO3 / VRR / HDR DDIs are implemented and unit-tested, but bare-metal HDMI/DisplayPort monitor scanout has not yet been hardware-verified (current CI/bring-up uses KVM/VFIO RTX 5090 passthrough).
 - **Test-Signing Required:** Pre-WHQL alpha releases require `bcdedit /set testsigning on` (with Secure Boot disabled).
 - **Multi-GPU Hardware Testing:** Live Windows silicon verification is currently RTX 5090 (`GB202`) only. Have an RTX 40/30/20 or GTX 10/900 card in a test VM? Open an issue with your bring-up logs!

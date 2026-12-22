@@ -4,6 +4,19 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 2026-12-22 · 736 · ZCull image in video memory measured: Steel Nomad +2%; real graphics clock is not the gap (build 20.0.16.2518)
+
+- VM run, `20.0.16.2518` (`458476b`, `.sys` SHA-256 `D63320B0...4A44`), cold boot, MTT 1920x1080 only: `GrZcOk` status 0 and `GrZcOff` status 0 in klog, D3D12 depth probe pixel `0x00ff00`, no TDR, no display or application error events.
+- VM run, Steel Nomad on `2518` (label `zc-nv-2518b`): **11,613 warm-up, 11,617 and 11,649 scored**. Unbound (`2513`/`2516`): 11,314..11,435. System-memory image (`2517`): 10,467. Stock: 14,087..14,233. The bind is worth about 2%. The ratio to stock moves from 0.81 to 0.82. Mid-run frame `sn_shot_50.png` is correct.
+- The only difference between `2517` and `2518` is where one 1.7 MiB context-switched image lives, and it moves the score by 11%. `MAIN` and `PATCH` are still system-memory images in nvdriver and video-memory VidMm allocations in stock (`[D]` `141923bb0`, entry below). That is the best-supported next cause. It is not measured.
+- VM run, clocks: `0x2080_1002` through `\\.\NvAdminDevice` (answered from GSP-RM `0x2080_1037`) reads graphics 2745..2775 MHz, memory 14001 MHz under Steel Nomad and 195 / 405 MHz idle (`C:\Temp\agentwork\zc\clk_nv2518.txt`, probe `admclk.py`). `[O]` stock `nvidia-smi` showed 2610..2685 MHz at the 575 W limit. nvdriver draws 545..560 W. The performance state switches (P8 idle, P0 loaded). The clock is not the cause of the gap.
+- `nvidia-smi` prints 2407 MHz because `clocks.gr` comes from UMDRIVERPRIVATE `+A8h`, which `fill_umd_private` writes as a per-family constant. `ClockTelemetry::write` (the `14194e550` serializer) exists and the miniport never calls `set_clock_telemetry`. Not changed: the scaling factor (`0x2080_9064`) and rows (`0x2080_a028`) are not fetched live.
+- Found while sampling: `nvidia-smi` fails with "insufficient permissions" after about 120 invocations in one boot (seen on `2517` and `2518`; first failure at sample 114 of a 2 s loop). klog shows the root-client allocation (`0x0500_002a`, class `41h`) failing. `RmServer` holds 128 clients and releases one only on an explicit free (`rmapi/mod.rs:623`); nothing reclaims a client when its process exits. Inferred from the code and the count, not traced. A reboot clears it. Stock's reclamation path is not derived.
+- Docs: `docs/REA_4DRIVER_PARITY_MATRIX.md` and `README.md` named `0x2080_1207` as the ZCull bind; corrected to `0x2080_1208`.
+- Not verified: Wukong, Solar Bay Extreme and Cyberpunk on `2518`; ZCull on any chip other than GB202.
+
+---
+
 ## 2026-12-22 · 736 · ZCull bind measured: system-memory image is 8% slower; image moved to video memory (build 20.0.16.2518, pre-flight)
 
 - VM run, `20.0.16.2517` (`7552fc8`, `.sys` SHA-256 `1831EF2E...107E6`), cold boot, MTT 1920x1080 only: `GrZcOk` status 0 on every graphics channel (image `0x1ba000` B), `GrZcOff` status 0 on destroy, D3D12 depth probe pixel correct, `nvidia-smi` responds, no TDR.

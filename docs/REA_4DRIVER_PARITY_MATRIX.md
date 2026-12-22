@@ -20,7 +20,7 @@ Reference NVIDIA Windows packages audited via REA:
 | `D3DKMTEscape` (`0x0100_xxxx` KMD incl. `0x0100_000F`/`0128`/`0119`/`013F`, `0x0500_0024` out-of-line & `0x0500_002B` inline RM, `0x0600_xxxx`, `0x0700_xxxx`) | Yes | Yes | Yes | Yes | Parity | **Implemented + Live Verified** |
 | `\\.\NvAdminDevice` IOCTL dispatch (IRQL-safe `state_lock -> gsp_lock`) | Yes | Yes | Yes | Yes | Parity | **Implemented + Live Verified** |
 | CUDA 13.5 / cuDNN 9 / `llama.cpp` / ORT CUDA (`sm_120`, FlashAttention, CUDA Graphs, `cuDeviceGetLuid`) | Yes | Yes | Yes | Yes | Parity | **Live Verified (`57.58 tok/s`, `2.996 ms`)** |
-| D3D12 / DirectML / Inbox WinML / D3D11 / DXGI + `CTXSW_ZCULL_BIND` (`0x2080_1207`) | Yes | Yes | Yes | Yes | Parity | **Implemented + Live Verified (`31.65 ms` DML)** |
+| D3D12 / DirectML / Inbox WinML / D3D11 / DXGI + `CTXSW_ZCULL_BIND` (`0x2080_1208`, forwarded as `0x2080_0a04`) | Yes | Yes | Yes | Yes | Parity | **Implemented + Live Verified (`31.65 ms` DML)** |
 | Vulkan 1.4 & OpenGL 4.6 + `NV_MEMORY_MAPPER` (`0x00fe_0101`/`0102`, PR #838) | Yes | Yes | Yes | Yes | Parity | **Implemented + Live Verified** |
 | NVDEC (`nvcuvid.dll` H.264/HEVC/AV1) & Unlocked NVENC (`nvEncodeAPI64.dll` 10/10 concurrent) | Yes | Yes | Yes | Yes | Parity | **Live Verified (3/3 NVDEC, 10/10 NVENC)** |
 | `nvidia-smi` / NVML (`KMD Version`, `Bus-Id` `0x0000_021B`, Clocks, Temp, Power, VRAM, `0 ERR!`) | Yes | Yes | Yes | Yes | Parity | **Live Verified (`621.70`, `00000000:06:00.0`, `0 ERR!`)** |
