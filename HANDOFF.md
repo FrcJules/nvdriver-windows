@@ -4,6 +4,27 @@ Running engineering log for `nvdriver-windows` (latest status at the top). Updat
 
 ---
 
+## 2026-12-22 · 736 · `MAIN` context image moved to local video memory (build 20.0.16.2519, pre-flight)
+
+- Commit `80fbdf3`. Not yet run on the card. Before: `2518` Steel Nomad 11,617 / 11,649, stock 14,087..14,233.
+- `[D]` 621.47 `nvlddmkm.sys` (cdb static disassembly, listings in `C:\Temp\agentwork\ctx`):
+  - The WDDM layer issues `0x2080_012b` at `1419a5837` with a zeroed 230h block: `+0` engine, `+4`, `+8`, `+0Ch`, `+10h` handles, `+18h` the mapped address of the `MAIN` allocation (mapping `+20h`), `+20h` adapter `+39D4h` (size). No memory handle (`+14h`), no entries. `1419a570c` issues `0x2080_012d` with the same size at `+30h`.
+  - Host RM `1404e3220` -> `140471910` does not read the address or the size. It resolves the channel and its address space. When the address space's virtual `+B8h` is true it only removes address-list records and returns 0. Otherwise `14046f330` runs per channel of the group (`402bdee0`, `402b7520` with engine `0xD334DF00 | index`). Neither path builds entries.
+  - Host RM `140473b60` is a consumer of entries (per-id jump table `140474d9c`, decoder through object `+110h`), not the builder.
+  - Host RM `140465c09` is the builder used when host RM owns a buffer: `140465c3a` starts the attribute at 4. For a descriptor in the framebuffer address space (`401c11c0` returns 2) it stays 4. For system memory (1) it is 5 when descriptor `+74h` is 0 and 6 when it is 1. Entry: `+0` address (`401c1430`), `+10h` descriptor `+30h` (size), `+18h` attribute, `+1Ch` id, `+1Eh` word `0101h` (initialise, unmapped).
+- `[D]` GSP firmware loaded by nvdriver (`System32\drivers\gsp_ga10x.bin`, SHA-256 `6c4de07c...533d`, RV64 image at file offset `0x1e3040`, load base `0x1000000`, `llvm-objdump` listings in `C:\Temp\agentwork\ctx\gsp`):
+  - `13690f0` (`0x2080_012b`): more than 10h entries is refused. With a memory handle (`+14h`) the descriptor comes from that object (`+120h`). With no handle and no entries, size `+20h` must be non-zero and `1346224` / `13465b8` build a descriptor of address-space type 4 (virtual) from address `+18h` and size `+20h` (`13691b2..13691c4`). That is the stock form.
+  - With that descriptor the graphics case calls `19a3b40`, which requires context field `+660h` to be set, attaches the descriptor to each channel of the group with `12d4334` (engine `0xD334DF00 | index`; a type-4 descriptor is also added to the channel's address list) and runs `139fe1c` once per context (flag `+65Bh`). What sets `+660h` is not derived.
+  - With entries and no descriptor, id 0 with the initialise byte calls `13839c8(address, size, attribute)` and attaches the result with the same `12d4334`, storing it at context `+1A0h` (`136a012..136a066`).
+  - `13839c8`: attribute bits 1:0 equal to 1 or 2 give a system-memory descriptor (type 1; CPU cache argument 0 for 1, 1 for 2). Any other value gives a framebuffer descriptor (type 2) at the given framebuffer offset. Bit 2 is stored as the descriptor's GPU cache attribute (`+6Ch`).
+- Implemented: each graphics channel takes a 4 MiB video-memory slot at `0x7_8c00_0000 + slot * 4 MiB` (above the ZCull window, outside the 30 GiB VidMm segment, bounded by the firmware's framebuffer length and by BAR1), zeroes it through BAR1, maps it with the video context PTE and promotes it as entry id 0 with attribute 4. No slot or no BAR1 keeps system pages (`GrMainSys` in klog; `GrMainFb` otherwise). A firmware refusal fails that channel as before and makes later channels use system pages. `PATCH` is unchanged (system pages).
+- Different from stock: stock describes `MAIN` by mapped address and size and lets VidMm place it; nvdriver describes a fixed physical range by entry. The memory type and the mapping aperture match.
+- Not derived: who allocates `PATCH` in stock and in which memory (host RM owns it; the allocator was not followed), what `141924d60` writes into a fresh `MAIN` image (nvdriver zeroes it and the firmware initialises it), whether the `0x0080_1707` size (`14017c0f0` is a thunk through object `+148h`) equals nvdriver's `main_size`.
+- `[V]` `tools\validate_all.ps1` 6/6 on `80fbdf3` (log `C:\Temp\agentwork\ctx\validate_1.log`). New tests: `gr_promotion_states_the_memory_type_of_each_physical_range`, `main_context_image_takes_a_video_memory_slot_when_bar1_reaches_it`.
+- Next: package `C:\Temp\pkg_ctx`, install in place, klog `GrMainFb` / `GrCtxOk`, cold boot, D3D12 depth probe, Steel Nomad (label `ctx-check1`). Rollback: `C:\Temp\pkg_zc` (`2518`).
+
+---
+
 ## 2026-12-22 · 736 · Per-context GR images in 621.47: `MAIN` is a video-memory VidMm allocation, `PATCH` is not allocated by the WDDM layer (REA only, no build)
 
 - No code change, no new build, no benchmark. `20.0.16.2518` (`458476b`, `.sys` SHA-256 `D63320B0...4A44`) is still the installed driver. The session stopped at the REA finding because the time box ran out before the promote encoding for a video-memory image was derived.
