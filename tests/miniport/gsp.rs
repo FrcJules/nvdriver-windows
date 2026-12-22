@@ -2398,6 +2398,12 @@ fn gr_token_failure(stop: usize, release: Option<usize>) {
     gr_construction(stop, release, None, false);
 }
 
+std::thread_local! {
+    // Give the manager a BAR1 and a framebuffer length, so `MAIN` takes
+    // its video-memory slot instead of system pages.
+    static MAIN_IN_VIDEO: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
 fn gr_construction(stop: usize, release: Option<usize>, pending: Option<usize>, refusal: bool) {
     use crate::hw_exec::HwExecManager;
     use nv_win_core::gpu::gsp_rpc::{unpack_message_620, RmAllocHeader, RmControlHeader};
@@ -2513,6 +2519,11 @@ fn gr_construction(stop: usize, release: Option<usize>, pending: Option<usize>, 
     // gap before PATCH. Check every word, including that gap.
     hw.gr_global.main_size = 0x201000;
     hw.gr_global.patch_size = 4096;
+    let video = MAIN_IN_VIDEO.get();
+    if video {
+        hw.fb_cpu = (0x60_0000_0000, 0x8_0000_0000);
+        s.static_info.fb_length = 0x7_f000_0000;
+    }
     let result = unsafe { hw.ensure_channel_live(s, &mut f.bar, 11, 0, 0, 9) };
     for (table, index) in [(32, 0), (33, 512)] {
         let pt = hw.vaspaces[0].kmd_gr_pts[table].as_ref().unwrap();
@@ -2523,6 +2534,7 @@ fn gr_construction(stop: usize, release: Option<usize>, pending: Option<usize>, 
             .enumerate()
         {
             let expected = match index + i {
+                page @ 0..=512 if video => 0x7_8c00_0691 + page as u64 * 4096,
                 page @ 0..=512 => 0x1695 + page as u64 * 4096,
                 528 => 0x1695,
                 _ => 0,
@@ -2543,7 +2555,19 @@ fn gr_construction(stop: usize, release: Option<usize>, pending: Option<usize>, 
                 (h.class, h.object, h.parent)
             }
             func::GSP_RM_CONTROL => {
-                let (h, _) = RmControlHeader::decode(p).unwrap();
+                let (h, params) = RmControlHeader::decode(p).unwrap();
+                if i == 2 {
+                    // First entry of the initializing promotion: MAIN,
+                    // not mapped, with its memory type.
+                    let (pa, attr) = if video {
+                        (0x7_8c00_0000u64, 4)
+                    } else {
+                        (0x1000, 5)
+                    };
+                    assert_eq!(&params[0x30..0x38], &pa.to_le_bytes());
+                    assert_eq!(&params[0x40..0x48], &0x201000u64.to_le_bytes());
+                    assert_eq!(params[0x48..0x50], [attr, 0, 0, 0, 0, 0, 1, 1]);
+                }
                 (h.cmd, h.object, 0)
             }
             other => (other, 0, 0),
@@ -2558,7 +2582,7 @@ fn gr_construction(stop: usize, release: Option<usize>, pending: Option<usize>, 
         assert_eq!(ch.tsg_handle, g);
         assert_eq!(ch.chan_handle, a);
         assert!(ch.instance_dma.is_some() && ch.gpfifo_dma.is_some());
-        assert!(ch.main_ctx_dma.is_some());
+        assert_eq!(ch.main_ctx_dma.is_some(), !video);
         for (index, retained) in [
             (3, ch.copy_handle),
             (4, ch.i2m_handle),
@@ -2652,6 +2676,17 @@ fn failed_promotion_retains_backing_before_any_rollback() {
     for at in [2, 8, 12, 16] {
         gr_construction(0, None, Some(at), false);
     }
+}
+
+// 621.47 141923bb0 keeps MAIN in the local video-memory segment. The
+// promotion states that type (host 140465c3a, firmware 13839c8) and the
+// mapping uses the video aperture.
+#[test]
+fn main_context_image_takes_a_video_memory_slot_when_bar1_reaches_it() {
+    MAIN_IN_VIDEO.set(true);
+    gr_token_failure(3, None);
+    gr_construction(0, None, Some(8), false);
+    MAIN_IN_VIDEO.set(false);
 }
 
 #[test]

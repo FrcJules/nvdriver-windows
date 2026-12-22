@@ -357,6 +357,27 @@ fn system_page_entry(physical: u64, aperture: Aperture, kind: u8, cached: bool) 
     .ok()
 }
 
+/// Physical attribute dword of a promotion entry (`+18h`).
+///
+/// 621.47 host RM 140465c09 starts from 4 (140465c3a) and keeps it for a
+/// descriptor in the framebuffer address space (401c11c0 returns 2). A
+/// system-memory descriptor (1) takes 5 when its CPU cache attribute
+/// (`+74h`) is 0 and 6 when it is 1 (140465e51..140465e68). Any other
+/// address space is refused.
+///
+/// The firmware decoder (GSP image SHA-256 6c4de07c..., 13839c8) reads
+/// bits 1:0 as the aperture: 1 and 2 give a system-memory descriptor, any
+/// other value a framebuffer descriptor whose address is the framebuffer
+/// offset. Bit 2 becomes the descriptor's GPU cache attribute (`+6Ch`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum GrBacking {
+    /// Local video memory, addressed by framebuffer offset.
+    Video = 4,
+    /// Coherent system pages, addressed by bus address.
+    SystemCoherent = 5,
+}
+
 /// 621.01 0x1405b38f0 selects the ordered candidates. 0x1405b3ad0
 /// compacts PA initialization and VA binding into one slot per resource.
 /// The backing storage belongs to the caller (the kernel's RPC buffer).
@@ -391,6 +412,17 @@ impl<'a> GrPromotion<'a> {
     /// An absent resource consumes no entry. For this driver's coherent
     /// system pages the physical attribute is 5 (0x140460118).
     pub fn add(&mut self, id: u16, init: Option<(u64, u64)>, mapping: Option<u64>) -> Option<()> {
+        self.add_backed(id, init, mapping, GrBacking::SystemCoherent)
+    }
+
+    /// As `add`, with the memory type of the physical range stated.
+    pub fn add_backed(
+        &mut self,
+        id: u16,
+        init: Option<(u64, u64)>,
+        mapping: Option<u64>,
+        backing: GrBacking,
+    ) -> Option<()> {
         if init.is_none() && mapping.is_none() {
             return Some(());
         }
@@ -406,7 +438,7 @@ impl<'a> GrPromotion<'a> {
         if let Some((pa, size)) = init {
             entry[..8].copy_from_slice(&pa.to_le_bytes());
             entry[16..24].copy_from_slice(&size.to_le_bytes());
-            entry[24..28].copy_from_slice(&5u32.to_le_bytes());
+            entry[24..28].copy_from_slice(&(backing as u32).to_le_bytes());
             entry[30] = 1;
             entry[31] = u8::from(mapping.is_none());
         }
@@ -3085,6 +3117,27 @@ mod tests {
         assert_eq!(b[0x88..0x90], [0, 0, 0, 0, 3, 0, 0, 0]);
         assert!(b[0x90..].iter().all(|v| *v == 0));
         assert_eq!(bytes[0x230], 0xa5);
+    }
+
+    #[test]
+    fn gr_promotion_states_the_memory_type_of_each_physical_range() {
+        assert_eq!(GrBacking::Video as u32, 4);
+        assert_eq!(GrBacking::SystemCoherent as u32, 5);
+        let mut b = [0u8; 0x230];
+        let mut p = GrPromotion::new(&mut b, 0, 1, 2).unwrap();
+        p.add_backed(0, Some((0x7_8c00_0000, 0x377000)), None, GrBacking::Video)
+            .unwrap();
+        p.add(2, Some((0x22000, 0x9000)), None).unwrap();
+        // A mapping-only entry carries no attribute, whatever the type.
+        p.add_backed(3, None, Some(0xffe0020000), GrBacking::Video)
+            .unwrap();
+        let b = p.finish().unwrap();
+        assert_eq!(b[40], 3);
+        assert_eq!(&b[0x30..0x38], &0x7_8c00_0000u64.to_le_bytes());
+        assert_eq!(&b[0x40..0x48], &0x377000u64.to_le_bytes());
+        assert_eq!(b[0x48..0x50], [4, 0, 0, 0, 0, 0, 1, 1]);
+        assert_eq!(b[0x68..0x70], [5, 0, 0, 0, 2, 0, 1, 1]);
+        assert_eq!(b[0x88..0x90], [0, 0, 0, 0, 3, 0, 0, 0]);
     }
 
     #[test]

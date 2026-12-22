@@ -36,7 +36,7 @@ use nv_win_core::scheduler::publication::{Cache, Source};
 use nv_win_core::wddm_state::{
     descriptor_route, gp_completion_offset, gp_fits, gp_progress, gp_slot_retired, gp_sync_offset,
     gr_page_entry, gr_vram_page_entry, kernel_channel_flags, split_gp_prefix, user_channel_flags,
-    GpRoute, GpSync, GrBufferSpec, GrObjects, GrPartners, GrPromotion, GrRole,
+    GpRoute, GpSync, GrBacking, GrBufferSpec, GrObjects, GrPartners, GrPromotion, GrRole,
     CTRL_INTERNAL_GR_CTXSW_ZCULL_BIND, GP_CHANNELS, GP_LANES, GP_PRODUCER, GR_GLOBAL_COUNT,
 };
 use private::Span;
@@ -87,6 +87,20 @@ const _: () = assert!(
     KMD_ZCULL_VA_BASE >= KMD_UMD_PROVIDER_VA_BASE + KMD_UMD_PROVIDER_BYTES as u64
         && KMD_ZCULL_VA_BASE & 0x1f_ffff == 0
         && KMD_ZCULL_VA_END > KMD_ZCULL_VA_BASE
+);
+/// Local video memory behind the per-context `MAIN` images, directly above
+/// the ZCull window: one slot of the per-channel address stride for each
+/// channel index. 621.47 141923bb0 builds the `MAIN` record as it builds
+/// the ZCull record, with segment selectors 1/1/1 (record `+24h = 1`), so
+/// stock keeps this image in the local video-memory segment. The window is
+/// used only while it lies below the framebuffer length the firmware
+/// reports and inside BAR1.
+const KMD_MAIN_FB_BASE: u64 = 0x0000_0007_8c00_0000;
+const KMD_MAIN_FB_END: u64 = KMD_MAIN_FB_BASE + MAX_HW_CHANNELS as u64 * KMD_CH_GR_STRIDE;
+const _: () = assert!(
+    KMD_MAIN_FB_BASE >= KMD_ZCULL_FB_END
+        && KMD_MAIN_FB_BASE & (KMD_CH_GR_STRIDE - 1) == 0
+        && KMD_MAIN_FB_END == 0x0000_0007_9c00_0000
 );
 // These helpers take a checked channel index. Use the allocation
 // geometry again when publishing the channel's tracking address.
@@ -286,6 +300,9 @@ pub struct GrGlobalCtx {
     pub initialized: u16,
     pub main_size: usize,
     pub patch_size: usize,
+    /// The firmware refused a `MAIN` image described as video memory.
+    /// Later channels keep `MAIN` in system pages.
+    pub main_fb_refused: bool,
     /// Per-context ZCull context-switch image. Size zero means the
     /// firmware reports none and no channel binds one.
     pub zcull: GrBufferSpec,
@@ -1062,6 +1079,14 @@ impl HwExecManager {
 
     /// Allocates per-channel `MAIN` & `PATCH` GR context buffers, maps all GR context buffers into
     /// `va_idx`, and promotes the channel via `NV2080_CTRL_CMD_GPU_PROMOTE_CTX` (`0x2080_012b`).
+    ///
+    /// `MAIN` is described to the firmware as a physical range with its
+    /// memory type (`GrBacking`). 621.47 itself passes the mapped address
+    /// and size of its video-memory allocation (1419a5837..1419a5857, no
+    /// entries), for which the firmware builds a virtual-address descriptor
+    /// (13691b2..13691c4). That form is not used here: what else the
+    /// firmware needs before it (context field `+660h` in 19a3b40) is not
+    /// derived.
     #[inline(never)]
     unsafe fn promote_gr_channel_ctx(
         &mut self,
@@ -1070,13 +1095,19 @@ impl HwExecManager {
         va_idx: usize,
         ch_idx: usize,
         chan_h: u32,
-    ) -> Option<(DmaAllocation, Option<DmaAllocation>, u64, u64, bool)> {
+    ) -> Option<(Option<DmaAllocation>, Option<DmaAllocation>, u64, u64, bool)> {
         if !unsafe { self.ensure_gr_global_ctx(gsp, bar0) } {
             return None;
         }
-        let main_dma = unsafe {
-            DmaAllocation::alloc_coherent(self.gr_global.main_size, DEFAULT_DMA_MAX_PHYS)?
+        // 621.47 keeps `MAIN` in local video memory (141923bb0). A channel
+        // without a usable slot keeps the system pages of earlier builds.
+        let main_len = self.gr_global.main_size;
+        let main_fb = unsafe { self.main_fb_slot(gsp, ch_idx) };
+        let main_dma = match main_fb {
+            Some(_) => None,
+            None => Some(unsafe { DmaAllocation::alloc_coherent(main_len, DEFAULT_DMA_MAX_PHYS)? }),
         };
+        let main_span_len = main_dma.as_ref().map_or(main_len, DmaAllocation::size);
         let patch_dma = if self.gr_global.patch_size > 0 {
             Some(unsafe {
                 DmaAllocation::alloc_coherent(self.gr_global.patch_size, DEFAULT_DMA_MAX_PHYS)?
@@ -1084,7 +1115,7 @@ impl HwExecManager {
         } else {
             None
         };
-        let patch_off = ((main_dma.size() as u64) + 0xffff) & !0xffff;
+        let patch_off = ((main_span_len as u64) + 0xffff) & !0xffff;
         if patch_off.checked_add(self.gr_global.patch_size as u64)? > KMD_CH_GR_STRIDE {
             return None;
         }
@@ -1113,12 +1144,20 @@ impl HwExecManager {
             gsp.static_info.internal_client,
             chan_h,
         )?;
-        packet.add(0, Some(init(&main_dma)), None)?;
+        match (main_fb, &main_dma) {
+            (Some(pa), _) => {
+                packet.add_backed(0, Some((pa, main_len as u64)), None, GrBacking::Video)?
+            }
+            (None, dma) => packet.add(0, dma.as_ref().map(init), None)?,
+        }
         packet.add(2, patch_dma.as_ref().map(init), None)?;
         let globals = &self.gr_global;
         let pending = packet.initialize_globals(globals.initialized, |i| globals.backing(i))?;
         let main_va = KMD_CH_GR_VA_BASE + ch_idx as u64 * KMD_CH_GR_STRIDE;
-        let main = Span::dma(main_va, &main_dma)?;
+        let main = match (main_fb, &main_dma) {
+            (Some(pa), _) => Span::vram(main_va, pa, main_len)?,
+            (None, dma) => Span::dma(main_va, dma.as_ref()?)?,
+        };
         let va = &mut self.vaspaces[va_idx];
         let patch_va = if let Some(dma) = &patch_dma {
             let start = main_va + patch_off;
@@ -1134,8 +1173,73 @@ impl HwExecManager {
         let ok = Self::send_promotion(gsp, bar0, packet, chan_h, 0).is_some();
         if ok {
             self.gr_global.initialized = pending;
+        } else if main_fb.is_some() {
+            // This channel fails as before. The next one does not ask for
+            // video memory again.
+            self.gr_global.main_fb_refused = true;
         }
+        klog::record(
+            if main_fb.is_some() {
+                b"GrMainFb"
+            } else {
+                b"GrMainSys"
+            },
+            u64::from(chan_h),
+            main_va,
+            main_fb.unwrap_or(0),
+            main_len as u64,
+        );
         Some((main_dma, patch_dma, main_va, patch_va, ok))
+    }
+
+    /// Video-memory range for the `MAIN` image of channel slot `ch_idx`,
+    /// zeroed through BAR1. `None` leaves the image in system pages: no
+    /// BAR1, a slot beyond the firmware's framebuffer length, an image
+    /// larger than the stride, or an earlier refusal by the firmware.
+    #[inline(never)]
+    unsafe fn main_fb_slot(&self, gsp: &GspRuntimeSession, ch_idx: usize) -> Option<u64> {
+        let len = self.gr_global.main_size;
+        if self.gr_global.main_fb_refused
+            || len == 0
+            || len & 0xfff != 0
+            || len as u64 > KMD_CH_GR_STRIDE
+            || ch_idx >= MAX_HW_CHANNELS
+        {
+            return None;
+        }
+        let pa = KMD_MAIN_FB_BASE + ch_idx as u64 * KMD_CH_GR_STRIDE;
+        let end = pa.checked_add(len as u64)?;
+        if end > KMD_MAIN_FB_END.min(gsp.static_info.fb_length) {
+            return None;
+        }
+        unsafe { self.zero_fb(pa, len) }.then_some(pa)
+    }
+
+    /// Zero `len` bytes of video memory at framebuffer offset `pa` through
+    /// BAR1. False when BAR1 is unknown or does not reach the range.
+    #[inline(never)]
+    unsafe fn zero_fb(&self, pa: u64, len: usize) -> bool {
+        let (bar1, bar1_len) = self.fb_cpu;
+        if bar1 == 0
+            || len == 0
+            || len & 7 != 0
+            || pa.checked_add(len as u64).is_none_or(|end| end > bar1_len)
+        {
+            return false;
+        }
+        let map = unsafe { crate::nt::MmMapIoSpaceEx(bar1 + pa, len, crate::nt::PAGE_READWRITE) };
+        if map.is_null() {
+            return false;
+        }
+        let words = map.cast::<u64>();
+        let mut i = 0usize;
+        while i < len / 8 {
+            unsafe { ptr::write_volatile(words.add(i), 0) };
+            i += 1;
+        }
+        fence(Ordering::SeqCst);
+        unsafe { crate::nt::MmUnmapIoSpace(map, len) };
+        true
     }
 
     // 621.01 0x1405b3d83..0x1405b3db3 tests the control result before
@@ -1222,27 +1326,9 @@ impl HwExecManager {
         // The image starts zeroed, as the system pages of the first
         // implementation did. What 621.47 leaves in a fresh image is not
         // derived.
-        let (bar1, bar1_len) = self.fb_cpu;
-        if bar1 == 0
-            || pa
-                .checked_add(spec.size as u64)
-                .is_none_or(|end| end > bar1_len)
-        {
+        if !unsafe { self.zero_fb(pa, spec.size) } {
             return fail(2);
         }
-        let map =
-            unsafe { crate::nt::MmMapIoSpaceEx(bar1 + pa, spec.size, crate::nt::PAGE_READWRITE) };
-        if map.is_null() {
-            return fail(3);
-        }
-        let words = map.cast::<u64>();
-        let mut i = 0usize;
-        while i < spec.size / 8 {
-            unsafe { ptr::write_volatile(words.add(i), 0) };
-            i += 1;
-        }
-        fence(Ordering::SeqCst);
-        unsafe { crate::nt::MmUnmapIoSpace(map, spec.size) };
         let Some(span) = Span::vram(va, pa, spec.size) else {
             return fail(4);
         };
@@ -2241,7 +2327,7 @@ impl HwExecManager {
             let (main, patch, main_ctx_va, patch_ctx_va, promoted) =
                 unsafe { self.promote_gr_channel_ctx(gsp, bar0, va_idx, ch_idx, chan_h)? };
             let ch = &mut self.channels[ch_idx];
-            ch.main_ctx_dma = Some(main);
+            ch.main_ctx_dma = main;
             ch.patch_ctx_dma = patch;
             ch.main_ctx_va = main_ctx_va;
             ch.patch_ctx_va = patch_ctx_va;
