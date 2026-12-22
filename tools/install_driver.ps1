@@ -175,6 +175,12 @@ if (Test-Path $CerPath) {
     Write-Warning "nvdriver_wddm_test.cer not found in $PackageDir; assuming signing certificate is already trusted."
 }
 
+$UmdRegistry = Join-Path $PSScriptRoot 'umd_registry.ps1'
+if (-not (Test-Path -LiteralPath $UmdRegistry)) {
+    throw "Missing $UmdRegistry (ships next to install_driver.ps1). Nothing was installed."
+}
+. $UmdRegistry
+
 # Install driver via pnputil
 Write-Host "==> Installing $InfPath via pnputil..." -ForegroundColor Cyan
 pnputil /add-driver $InfPath /install | Out-Host
@@ -182,34 +188,32 @@ if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 3010) {
     throw "pnputil /add-driver failed with exit code $LASTEXITCODE"
 }
 
-# Wire local host DriverStore UMD paths (Direct3D / Vulkan / OpenGL) if stock NVIDIA UMDs exist
-# A local package already registers paths from its matching UMD branch.
-# Do not overwrite them with another version from the DriverStore.
+# Wire the local DriverStore UMD paths (Direct3D / Vulkan / OpenGL / OpenCL, 64- and 32-bit)
+# when stock NVIDIA user-mode libraries exist. A machine-local package already names its
+# matching UMD branch in the INF: reuse that directory rather than another version from the
+# DriverStore, so every path comes from one package and stale paths left on the reused class
+# key by an earlier package are cleared.
 $hostUmdDir = $null
-if (!(Test-Path (Join-Path $PackageDir 'nvcubins.bin'))) {
+if (Test-Path (Join-Path $PackageDir 'nvcubins.bin')) {
+    $staged = [regex]::Match((Get-Content -Raw -LiteralPath $InfPath),
+        '(?im)^HKR,,\s*UserModeDriverName\s*,[^,]+,\s*"([^"]+)\\nvldumdx\.dll"')
+    if ($staged.Success) { $hostUmdDir = $staged.Groups[1].Value }
+} else {
     $hostUmdDir = Get-ChildItem "C:\Windows\System32\DriverStore\FileRepository\nv*.inf_*\nvldumdx.dll" -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTime -Descending |
         Select-Object -First 1 | ForEach-Object { Split-Path -Parent $_.FullName }
 }
 if ($hostUmdDir) {
-    $nvldumdx = Join-Path $hostUmdDir "nvldumdx.dll"
-    $nvd3d12scx = Join-Path $hostUmdDir "nvd3d12scx.dll"
-    $nvoglv64 = Join-Path $hostUmdDir "nvoglv64.dll"
     $classRoot = "HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
     $subkeys = Get-ChildItem $classRoot -ErrorAction SilentlyContinue | Where-Object { $_.PSChildName -match "^\d{4}$" }
     foreach ($sk in $subkeys) {
         $props = Get-ItemProperty $sk.PSPath -ErrorAction SilentlyContinue
         if ($props.InfPath -and ($props.DriverDesc -match "nvdriver" -or $props.ProviderName -match "nvdriver")) {
             Write-Host "==> Wiring local DriverStore UMD paths on $($sk.PSChildName) from $hostUmdDir..." -ForegroundColor Cyan
-            if (Test-Path $nvldumdx) {
-                Set-ItemProperty -Path $sk.PSPath -Name "UserModeDriverName" -Type MultiString -Value @($nvldumdx, $nvldumdx, $nvldumdx, $nvldumdx)
-            }
-            if (Test-Path $nvoglv64) {
-                Set-ItemProperty -Path $sk.PSPath -Name "OpenGLDriverName" -Type MultiString -Value @($nvoglv64)
-            }
-            if (Test-Path $nvd3d12scx) {
-                Set-ItemProperty -Path $sk.PSPath -Name "UserModeDriverCompiler" -Type String -Value $nvd3d12scx
-            }
+            # Direct3D, Vulkan, OpenGL and OpenCL for 64- and 32-bit clients, all from the
+            # same package; stale paths left on the key by an earlier package are removed.
+            $wired = Set-NvUmdRegistryValues -KeyPath $sk.PSPath -UmdDir $hostUmdDir
+            Write-Host ("    " + (($wired | ForEach-Object Name) -join ", "))
         }
     }
 }

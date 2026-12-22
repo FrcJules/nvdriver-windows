@@ -30,6 +30,7 @@ if ($CertStore -eq "CurrentUser" -and -not $PSBoundParameters.ContainsKey("CertS
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'umd_registry.ps1')
 if ([string]::IsNullOrWhiteSpace($OutDir)) {
     if ($StageHostUmdData) {
         $OutDir = Join-Path ([IO.Path]::GetTempPath()) ("nvdriver-local-" + [Guid]::NewGuid().ToString('N'))
@@ -132,16 +133,19 @@ if ($localUmd) {
     }
     $txt = $txt -replace '(?m)^nvdriver_wddm\.sys = 1\r?$', $source
     $txt = $txt -replace '(?m)^nvdriver_wddm\.sys\r?$', $copy
-    $nvldumdx = Join-Path $hostUmdDir 'nvldumdx.dll'
-    $nvd3d12scx = Join-Path $hostUmdDir 'nvd3d12scx.dll'
-    $nvoglv64 = Join-Path $hostUmdDir 'nvoglv64.dll'
-    $txt = $txt.Replace('"nvwgf2umx.dll"', ('"' + $nvldumdx + '"')).Replace('"nvwgf2umx"', ('"' + $nvldumdx + '"'))
-    if (Test-Path $nvoglv64) {
-        $txt = $txt.Replace('"nvoglv64.dll"', ('"' + $nvoglv64 + '"'))
+    # Register every user-mode driver path (Direct3D, Vulkan, OpenGL, OpenCL; 64- and
+    # 32-bit) from the one selected package. See tools\umd_registry.ps1.
+    $umdValues = @(Get-NvUmdRegistryValues -UmdDir $hostUmdDir)
+    if (!($umdValues | Where-Object { $_.Name -eq 'UserModeDriverName' })) {
+        throw "No nvldumdx.dll in $hostUmdDir"
     }
-    if (Test-Path $nvd3d12scx) {
-        $txt = $txt -replace '(HKR,, OpenGLVersion,.*)', "`$1`r`nHKR,, UserModeDriverCompiler,            0x00000000, `"$nvd3d12scx`""
+    foreach ($name in Get-NvUmdRegistryNames) {
+        $txt = [regex]::Replace($txt, '(?m)^HKR,,\s*' + [regex]::Escape($name) + '\s*,.*\r?\n', '')
     }
+    $addReg = (ConvertTo-NvUmdInfAddReg -Values $umdValues) -join "`r`n"
+    $anchor = [regex]'(?m)^(HKR,,\s*FeatureTestControl\s*,.*?)\r?$'
+    if (!$anchor.IsMatch($txt)) { throw 'INF anchor FeatureTestControl not found' }
+    $txt = $anchor.Replace($txt, { param($m) $m.Groups[1].Value + "`r`n" + $addReg }, 1)
     [IO.File]::WriteAllText($stagedInf, $txt)
     foreach ($name in $localUmd.Files) {
         $from = Join-Path $hostUmdDir $name

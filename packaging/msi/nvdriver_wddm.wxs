@@ -58,6 +58,9 @@
       <Component Id="CmpInstallScript" Guid="A3C1E8B0-11F4-4A22-8E91-2D6C5B4A1005" Win64="yes">
         <File Id="FileInstallScript" Source="$(var.PkgDir)\install_driver.ps1" KeyPath="yes" />
       </Component>
+      <Component Id="CmpUmdRegistry" Guid="A3C1E8B0-11F4-4A22-8E91-2D6C5B4A1007" Win64="yes">
+        <File Id="FileUmdRegistry" Source="$(var.PkgDir)\umd_registry.ps1" KeyPath="yes" />
+      </Component>
       <Component Id="CmpReadme" Guid="A3C1E8B0-11F4-4A22-8E91-2D6C5B4A1006" Win64="yes">
         <File Id="FileReadme" Source="$(var.PkgDir)\README.md" KeyPath="yes" />
       </Component>

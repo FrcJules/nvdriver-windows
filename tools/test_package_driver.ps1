@@ -21,6 +21,20 @@ function Test-StagingResult([bool]$UseHostFiles) {
         $umd = [regex]::Match($inf, '(?im)^HKR,,\s*UserModeDriverName,\s*[^,]+,\s*"([^"]+\\nvldumdx\.dll)"').Groups[1].Value
         if (!$umd -or !(Test-Path -LiteralPath $umd)) { throw 'Missing host UMD selection' }
         $folder = Split-Path -Parent $umd
+        # Every registered user-mode path comes from the one selected package: a Vulkan,
+        # OpenCL or 32-bit path left to an older package breaks when Windows deletes it.
+        $paths = [regex]::Matches($inf, '(?i)"([^"]*\\DriverStore\\FileRepository\\[^"]+)"') |
+            ForEach-Object { $_.Groups[1].Value -split ',' }
+        foreach ($path in $paths) {
+            if ((Split-Path -Parent $path) -ne $folder) { throw "UMD path outside selected package: $path" }
+            if (!(Test-Path -LiteralPath $path)) { throw "Registered UMD file missing: $path" }
+        }
+        foreach ($pair in @(@('VulkanDriverName', 'nv-vk64.json'), @('UserModeDriverNameWoW', 'nvldumd.dll'),
+                            @('OpenCLDriverName', 'nvopencl64.dll'), @('OpenGLDriverName', 'nvoglv64.dll'))) {
+            $expected = Test-Path -LiteralPath (Join-Path $folder $pair[1])
+            $present = $inf -match ('(?im)^HKR,,\s*' + $pair[0] + '\s*,')
+            if ($expected -ne $present) { throw "INF registration mismatch for $($pair[0])" }
+        }
     }
     foreach ($name in $names) {
         $file = Join-Path $stage $name

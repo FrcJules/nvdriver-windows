@@ -22,7 +22,7 @@ if ([string]::IsNullOrWhiteSpace($OutMsi)) {
     $OutMsi = Join-Path $RepoRoot "target\release\nvdriver-windows-v$Version-win64.msi"
 }
 
-foreach ($req in @("nvdriver_wddm.sys", "nvdriver_wddm.inf", "nvdriver_wddm.cat", "nvdriver_wddm_test.cer", "install_driver.ps1", "README.md")) {
+foreach ($req in @("nvdriver_wddm.sys", "nvdriver_wddm.inf", "nvdriver_wddm.cat", "nvdriver_wddm_test.cer", "install_driver.ps1", "umd_registry.ps1", "README.md")) {
     $p = Join-Path $PkgDir $req
     if (-not (Test-Path $p)) {
         throw "Missing required clean-room file in $PkgDir : $req"
