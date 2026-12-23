@@ -21,6 +21,11 @@
              Comments="Clean-room pure-Rust WDDM 3.3 driver (zero proprietary NVIDIA binaries)" />
 
     <MajorUpgrade DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+
+    <!-- Install the .sys even when its file version is lower than the installed one. By default the
+         upgrade skips such a file, then removes the old one with the previous product. -->
+    <Property Id="REINSTALLMODE" Value="amus" />
+
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
     <Condition Message="nvdriver-windows requires 64-bit Windows 10 or Windows 11.">
