@@ -310,18 +310,57 @@ pub(super) unsafe fn discard(
         if (*a).retired {
             return Ok(());
         }
-        {
-            let _state = (*ctx).state_lock.lock_raise_to_dpc();
-            (*a).charge.update(
-                accounting::Mode::Discard,
-                (*a).input.size as u32,
-                &mut (*ctx).allocations.bytes,
-                None,
-            );
-        }
+        charge(ctx, a, accounting::Mode::Discard);
         (*a).residency
             .discard(0, |resident, pair| resident.address = pair);
         Ok(())
+    }
+}
+
+/// Residency accounting of operation 8, 1419ac30f..1419ac3c3. Only the call
+/// that starts at the beginning of the allocation counts, before any copy is
+/// built. A repeated call finds the charge already in the right state.
+pub(super) unsafe fn account_transfer(
+    ctx: *mut WddmAdapterContext,
+    q: &DxgkArgBuildPagingBuffer,
+    tv: &DxgkBuildPagingTransferVirtual,
+) {
+    if q.multipass_offset != 0 || tv.allocation_offset_in_bytes != 0 || tv.h_allocation.is_null() {
+        return;
+    }
+    // WDK DXGK_MEMORY_TRANSFER_DIRECTION. A local copy changes nothing.
+    let mode = match tv.transfer_direction {
+        0 => accounting::Mode::Outgoing,
+        1 => accounting::Mode::Incoming,
+        _ => return,
+    };
+    // SAFETY: VidMm retains the adapter during the callback. The pin keeps
+    // the registered allocation alive and its mutex serializes the charge.
+    unsafe {
+        let Some(pin) = lookup(ctx, tv.h_allocation) else {
+            return;
+        };
+        let a = pin.0;
+        let Some(_guard) = (*a).mutex.acquire() else {
+            return;
+        };
+        if !(*a).retired {
+            charge(ctx, a, mode);
+        }
+    }
+}
+
+/// The caller holds the mutex of `a`.
+unsafe fn charge(ctx: *mut WddmAdapterContext, a: *mut Backing, mode: accounting::Mode) {
+    // SAFETY: state_lock serializes the adapter counters.
+    unsafe {
+        let _state = (*ctx).state_lock.lock_raise_to_dpc();
+        (*a).charge.update(
+            mode,
+            (*a).input.size as u32,
+            &mut (*ctx).allocations.bytes,
+            None,
+        );
     }
 }
 

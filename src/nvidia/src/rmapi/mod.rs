@@ -137,6 +137,8 @@ pub struct RmServer {
     next_gpu_va: u64,
     vram_total: u64,
     vram_used: u64,
+    /// Bytes of WDDM allocations now in video memory, `+0x4928` in 621.47.
+    resident_bytes: u64,
     registration: identity::Registration,
     control_storage: Option<ControlStorage>,
     clocks: Option<ClockTelemetry>,
@@ -172,6 +174,7 @@ impl RmServer {
             next_gpu_va: GPU_VA_BASE,
             vram_total: DEFAULT_VRAM_BYTES,
             vram_used: 0,
+            resident_bytes: 0,
             registration: identity::Registration::active(0x0100),
             control_storage: Some(Self::standalone_storage),
             clocks: None,
@@ -196,6 +199,7 @@ impl RmServer {
         self.next_gpu_va = GPU_VA_BASE;
         self.vram_total = DEFAULT_VRAM_BYTES;
         self.vram_used = 0;
+        self.resident_bytes = 0;
         self.registration = identity::Registration::EMPTY;
         self.clocks = None;
         self.wide_memory = None;
@@ -246,6 +250,11 @@ impl RmServer {
         if self.registration.attached() {
             self.registration.virtualization = Some(device);
         }
+    }
+
+    /// Update the residency total that `KMD_GET_VRAM_MEMORY_INFO` reports.
+    pub fn set_resident_bytes(&mut self, bytes: u64) {
+        self.resident_bytes = bytes;
     }
 
     /// An allocator is published only for the attached GPU. Its query
@@ -1048,7 +1057,9 @@ impl RmServer {
                 let total_kb = (self.vram_total >> 10) as u32;
                 let reserved_kb = 420u32 * 1024;
                 let usable_kb = total_kb.saturating_sub(reserved_kb);
-                let used_kb = (self.vram_used >> 10) as u32;
+                // 621.47 1418cb608..1418cb62a: usable minus the resident WDDM allocations.
+                // RM heap objects are not part of it.
+                let used_kb = u32::try_from(self.resident_bytes >> 10).unwrap_or(u32::MAX);
                 let free_kb = usable_kb.saturating_sub(used_kb);
                 let mem = KmdVramMemoryInfo {
                     total_vram_kb: total_kb,
@@ -4625,6 +4636,11 @@ mod tests {
         assert_eq!(mem.total_vram_kb, 32 * 1024 * 1024);
         assert!(mem.usable_vram_kb < mem.total_vram_kb);
         assert_eq!(mem.free_vram_kb, mem.usable_vram_kb);
+        // The values of a stock RTX 2060 SUPER capture: 0x7d1800 - 0x6d832c KiB in use.
+        srv.set_resident_bytes(0xf_94d4 << 10);
+        srv.dispatch_nvl_escape(Some(gb202), &mut mem_pkt).unwrap();
+        let mem = KmdVramMemoryInfo::decode(&mem_pkt[0x30..0x54]).unwrap();
+        assert_eq!(mem.usable_vram_kb - mem.free_vram_kb, 0xf_94d4);
 
         let mut tel_pkt = [0u8; 0x78];
         make_nvl_hdr(esc_id::KMD_NVML_GET_TELEMETRY, 0x78)

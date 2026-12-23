@@ -5437,6 +5437,58 @@ fn virtual_fill_discard_releases_both_charge_and_active_pair_once() {
     });
 }
 
+/// KiB in use according to the escape that nvidia-smi reads.
+fn reported_vram_kb(ctx: &mut WddmAdapterContext) -> u32 {
+    let mut packet = [0u8; 0x54];
+    for (at, value) in [
+        (0, 0x4e56_4441u32),
+        (4, 0x0001_0002),
+        (8, 0x54),
+        (0xc, 0x4e56_2a2a),
+        (0x10, 0x0100_0012),
+        (0x14, 1),
+    ] {
+        packet[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    let mut escape: DxgkArgEscape = unsafe { core::mem::zeroed() };
+    escape.private_driver_data = packet.as_mut_ptr().cast();
+    escape.private_driver_data_size = packet.len() as u32;
+    assert_eq!(unsafe { dxgk_ddi_escape(from_mut(ctx).cast(), &escape) }, 0);
+    let word = |at: usize| u32::from_le_bytes(packet[at..at + 4].try_into().unwrap());
+    word(0x34) - word(0x38)
+}
+
+#[test]
+fn virtual_transfer_moves_the_charge_and_the_reported_memory() {
+    residency_case(|ctx, q| {
+        q.operation = 8;
+        let start = (q.p_dma_buffer, q.dma_size);
+        let mut transfer = |ctx: &mut WddmAdapterContext, direction, offset, pass| {
+            (q.p_dma_buffer, q.dma_size) = start;
+            q.payload[1] = offset;
+            q.payload[2] = 0x5000;
+            q.payload[3] = 0x1_0040_0000;
+            q.payload[4] = 0x1_0080_0000;
+            q.payload[6] = direction;
+            q.multipass_offset = pass;
+            assert_eq!(build_paging_callback(ctx, q), 0);
+            let bytes = ctx.allocations.bytes;
+            assert_eq!(u64::from(reported_vram_kb(ctx)), bytes.current >> 10);
+            (bytes.current, bytes.incoming_count, bytes.outgoing_count)
+        };
+        // A later part of the allocation, a later pass and a local copy do not count.
+        assert_eq!(transfer(ctx, 1, 4096, 0), (0, 0, 0));
+        assert_eq!(transfer(ctx, 1, 0, 1), (0, 0, 0));
+        assert_eq!(transfer(ctx, 2, 0, 0), (0, 0, 0));
+        // Paged in, repeated, evicted, repeated, paged in again.
+        assert_eq!(transfer(ctx, 1, 0, 0), (0x5000, 1, 0));
+        assert_eq!(transfer(ctx, 1, 0, 0), (0x5000, 1, 0));
+        assert_eq!(transfer(ctx, 0, 0, 0), (0, 1, 1));
+        assert_eq!(transfer(ctx, 0, 0, 0), (0, 1, 1));
+        assert_eq!(transfer(ctx, 1, 0, 0), (0x5000, 2, 1));
+    });
+}
+
 #[test]
 fn virtual_fill_debit_waits_for_the_last_open_reference() {
     with_adapter(|ctx| {
