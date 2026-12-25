@@ -393,6 +393,60 @@ pub enum When {
     Tied,
 }
 
+/// Where a head shows the desktop ([`View::words`]): where it is to be, and where it is. Head and window must change together,
+/// or the surface does not fit.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Desk {
+    pub asked: [u32; 3],
+    pub placed: [u32; 3],
+    /// An update of the core channel waits for the next one of the window.
+    pub tied: bool,
+}
+
+/// What a channel gets. The answer is whether it had room.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Job {
+    /// The head gets a new place, with [`core_update_with`].
+    Place([u32; 3]),
+    /// The window gets its surface.
+    Surface(When),
+    /// The window shows nothing; whether the core channel waits for that.
+    Black(bool),
+}
+
+impl Desk {
+    /// Shows the surface at the place that is asked for. False: call this again later.
+    pub fn show(&mut self, now: bool, mut give: impl FnMut(Job) -> bool) -> bool {
+        if self.placed != self.asked {
+            if self.tied {
+                // A second update of the core channel would wait for a second one of the window. The surface does not fit into
+                // the place before, so black goes with that one.
+                self.black(give);
+                return false;
+            }
+            if !give(Job::Place(self.asked)) {
+                return false;
+            }
+            self.placed = self.asked;
+            self.tied = true;
+        }
+        let when = match (self.tied, now) {
+            (true, _) => When::Tied,
+            (_, true) => When::AtOnce,
+            _ => When::NextPicture,
+        };
+        let sent = give(Job::Surface(when));
+        self.tied &= !sent;
+        sent
+    }
+
+    pub fn black(&mut self, mut give: impl FnMut(Job) -> bool) -> bool {
+        let sent = give(Job::Black(self.tied));
+        self.tied &= !sent;
+        sent
+    }
+}
+
 /// The window shows the surface at `address` of the video memory, as `when` says. `tables`: where [`table`] is.
 pub fn flip(m: &mut Methods, s: &Shape, format: u32, address: u64, tables: u64, when: When) {
     let size = xy(s.width, s.height);
@@ -690,6 +744,90 @@ mod tests {
             let mut m = Methods::new();
             blank(&mut m, tied);
             assert!(values(&m).contains(&(0x370, u32::from(tied))));
+        }
+    }
+
+    /// A model of the engine: two channels with little room, whose tied updates only go on together.
+    #[derive(Default)]
+    struct Engine {
+        core: Vec<[u32; 3]>,
+        /// The place that the surface is made for (`None`: black), and whether it is tied.
+        window: Vec<(Option<[u32; 3]>, bool)>,
+        head: [u32; 3],
+        surface: Option<[u32; 3]>,
+    }
+
+    impl Engine {
+        /// `room`: in the core channel and in that of the window.
+        fn take(&mut self, job: Job, made_for: [u32; 3], room: [bool; 2]) -> bool {
+            match job {
+                Job::Place(place) if room[0] => self.core.push(place),
+                Job::Surface(when) if room[1] => {
+                    self.window.push((Some(made_for), when == When::Tied));
+                }
+                Job::Black(tied) if room[1] => self.window.push((None, tied)),
+                _ => return false,
+            }
+            true
+        }
+
+        fn picture(&mut self) {
+            while let Some(&(surface, tied)) = self.window.first() {
+                if tied {
+                    assert!(!self.core.is_empty(), "the window waits for nothing");
+                    self.head = self.core.remove(0);
+                }
+                self.surface = surface;
+                self.window.remove(0);
+            }
+            assert!(self.surface.is_none_or(|s| s == self.head), "does not fit");
+        }
+    }
+
+    #[test]
+    fn a_desktop_that_moves_never_stops_the_engine() {
+        let mut seed = 1u32;
+        let mut dice = |sides: u32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 16) % sides
+        };
+        for _ in 0..2_000 {
+            let mut e = Engine::default();
+            let mut desk = Desk {
+                asked: [0; 3],
+                placed: [0; 3],
+                tied: false,
+            };
+            let mut again = false;
+            for _ in 0..60 {
+                let room = [dice(3) != 0, dice(3) != 0];
+                let what = dice(8);
+                if what == 0 {
+                    // Windows wants black. The driver only tries once.
+                    again = false;
+                    desk.black(|job| e.take(job, [0; 3], room));
+                } else if what < 5 || again {
+                    if what < 5 {
+                        desk.asked = [dice(3); 3];
+                    }
+                    let asked = desk.asked;
+                    again = !desk.show(what == 1, |job| e.take(job, asked, room));
+                }
+                assert!(e.core.len() <= e.window.iter().filter(|w| w.1).count() + 1);
+                if dice(2) == 0 {
+                    e.picture();
+                }
+            }
+            // With room, two more tries show what was asked for last.
+            for _ in 0..3 {
+                let asked = desk.asked;
+                desk.show(false, |job| e.take(job, asked, [true; 2]));
+                e.picture();
+            }
+            assert_eq!(
+                (e.surface, e.head, e.core.len()),
+                (Some(desk.asked), desk.asked, 0)
+            );
         }
     }
 

@@ -13,7 +13,7 @@ use crate::pci::MappedBar0;
 use core::mem::size_of;
 use core::sync::atomic::{fence, AtomicBool, AtomicU32, AtomicU64, Ordering};
 use nv_win_abi::NvStatus;
-use nv_win_core::gpu::display::evo::{self, Area, Link, Memory, Methods, View, When, HEADS};
+use nv_win_core::gpu::display::evo::{self, Area, Desk, Job, Link, Memory, Methods, View, HEADS};
 use nv_win_core::gpu::display::pointer::{self, Picture};
 use nv_win_core::gpu::display::timing::{Modes, Timing};
 use nv_win_core::gpu::MmioAccess;
@@ -130,6 +130,19 @@ impl Head {
     /// Runs `job` when nobody else changes what the window shows.
     fn alone(&self, job: impl FnOnce()) {
         alone(&self.busy, job);
+    }
+
+    fn desk(&self) -> Desk {
+        Desk {
+            asked: kept(&self.asked),
+            placed: kept(&self.placed),
+            tied: self.tied.load(Ordering::Relaxed),
+        }
+    }
+
+    fn keep_desk(&self, desk: &Desk) {
+        keep(&self.placed, desk.placed);
+        self.tied.store(desk.tied, Ordering::Relaxed);
     }
 
     /// The end of a picture gives an interrupt while Windows or a waiting surface needs it.
@@ -916,61 +929,17 @@ impl Screens {
         let (true, Some(format)) = (size != 0, evo::shows(&shape)) else {
             return;
         };
-        let asked = kept(&head.asked);
-        let moves = kept(&head.placed) != asked;
-        // One change of the place at a time: a second update of the core channel would wait for a second one of the window. The
-        // surface does not fit into the place before, so black goes with that one.
-        let behind = moves && head.tied.load(Ordering::Relaxed);
-        if behind {
-            self.show_nothing(bar0, h);
-        }
-        let full = behind
-            || !self.show_at(bar0, h, moves.then_some(asked), now, |m, when| {
-                evo::flip(m, &shape, format, address, self.tables(), when);
-            });
+        let mut desk = head.desk();
+        let full = !desk.show(now, |job| {
+            self.give(bar0, h, job, Some((&shape, format, address)))
+        });
+        head.keep_desk(&desk);
         if full {
             head.late.fetch_add(1, Ordering::Relaxed);
         }
         if head.waiting.swap(full, Ordering::Relaxed) != full {
             head.listen(bar0, h);
         }
-    }
-
-    /// Gives the window of head `h` what `flip` writes, together with a new place of the desktop if there is one. False when a
-    /// channel has no room.
-    fn show_at(
-        &self,
-        bar0: &mut MappedBar0,
-        h: usize,
-        place: Option<[u32; 3]>,
-        now: bool,
-        flip: impl FnOnce(&mut Methods, When),
-    ) -> bool {
-        let head = &self.heads[h];
-        if let Some(place) = place {
-            let mut m = Methods::new();
-            evo::place(&mut m, h, place);
-            evo::core_update_with(&mut m, h);
-            if !self.push(bar0, 0, &m) {
-                return false;
-            }
-            keep(&head.placed, place);
-            head.tied.store(true, Ordering::Relaxed);
-        }
-        let when = if head.tied.load(Ordering::Relaxed) {
-            When::Tied
-        } else if now {
-            When::AtOnce
-        } else {
-            When::NextPicture
-        };
-        let mut m = Methods::new();
-        flip(&mut m, when);
-        let sent = self.push(bar0, 1 + h, &m);
-        if sent {
-            head.tied.store(false, Ordering::Relaxed);
-        }
-        sent
     }
 
     /// Keeps the last surface that Windows wanted to show for [`Screens::log`]. Any IRQL.
@@ -1007,12 +976,38 @@ impl Screens {
 
     /// The window of head `h` shows nothing, from the next picture on.
     fn show_nothing(&self, bar0: &mut MappedBar0, h: usize) {
-        let tied = &self.heads[h].tied;
+        let head = &self.heads[h];
+        let mut desk = head.desk();
+        desk.black(|job| self.give(bar0, h, job, None));
+        head.keep_desk(&desk);
+    }
+
+    /// Does this for head `h`. `surface`: what it is, its format and its address.
+    fn give(
+        &self,
+        bar0: &mut MappedBar0,
+        h: usize,
+        job: Job,
+        surface: Option<(&Shape, u32, u64)>,
+    ) -> bool {
         let mut m = Methods::new();
-        evo::blank(&mut m, tied.load(Ordering::Relaxed));
-        if self.push(bar0, 1 + h, &m) {
-            tied.store(false, Ordering::Relaxed);
-        }
+        let channel = match (job, surface) {
+            (Job::Place(place), _) => {
+                evo::place(&mut m, h, place);
+                evo::core_update_with(&mut m, h);
+                0
+            }
+            (Job::Surface(when), Some((shape, format, address))) => {
+                evo::flip(&mut m, shape, format, address, self.tables(), when);
+                1 + h
+            }
+            (Job::Black(tied), _) => {
+                evo::blank(&mut m, tied);
+                1 + h
+            }
+            (Job::Surface(_), None) => return false,
+        };
+        self.push(bar0, channel, &m)
     }
 
     /// Shows the last surface again after [`Screens::blank`]. Any IRQL.
