@@ -60,6 +60,10 @@ pub struct Modes {
     count: usize,
     /// Pixels per second that an HDMI input takes, from the vendor blocks of its EDID. 0: it says nothing.
     pub tmds_limit: u32,
+    /// The input is HDMI, and not DVI: it understands more than the picture.
+    pub hdmi: bool,
+    /// The source may name the range of the colours (`QS` in the video capabilities).
+    pub range: bool,
 }
 
 impl Modes {
@@ -71,6 +75,8 @@ impl Modes {
         }; MAX_MODES],
         count: 0,
         tmds_limit: 0,
+        hdmi: false,
+        range: false,
     };
 
     pub fn all(&self) -> &[Timing] {
@@ -101,6 +107,8 @@ impl Modes {
     pub fn read(&mut self, edid: &[u8]) {
         self.count = 0;
         self.tmds_limit = 0;
+        self.hdmi = false;
+        self.range = false;
         if !validate_edid_block(edid) {
             self.add(VGA);
             return;
@@ -137,6 +145,8 @@ impl Modes {
             let Some(data) = block.get(at + 1..at + 1 + size).filter(|_| at + size < end) else {
                 break;
             };
+            self.hdmi |= matches!((tag, data), (3, [0x03, 0x0c, 0x00, ..]));
+            self.range |= matches!((tag, data), (7, [0, can, ..]) if can & 1 << 6 != 0);
             match (tag, data) {
                 (2, codes) => {
                     for &code in codes {
@@ -393,6 +403,13 @@ mod tests {
         assert_eq!(modes.all()[1].refresh_mhz(), 60_000);
         assert_eq!(modes.all()[2].refresh_mhz(), 120_000);
         assert_eq!(modes.tmds_limit, 300_000_000);
+        assert_eq!((modes.hdmi, modes.range), (true, false));
+        // The video capabilities in the place of the codes: extended tag 0, bit 6.
+        b[4..8].copy_from_slice(&[0xe2, 0, 0x40, 0]);
+        b[7] = 0x60; // an empty vendor block
+        let modes = read(&edid(&[b]));
+        assert_eq!((modes.hdmi, modes.range), (true, true));
+        assert!(!read(&edid(&[])).hdmi);
     }
 
     #[test]

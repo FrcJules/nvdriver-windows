@@ -15,6 +15,7 @@ use core::sync::atomic::{fence, AtomicBool, AtomicU32, AtomicU64, Ordering};
 use nv_win_abi::NvStatus;
 use nv_win_core::gpu::display::evo::{self, Area, Desk, Job, Link, Memory, Methods, View, HEADS};
 use nv_win_core::gpu::display::gamma::Ramp;
+use nv_win_core::gpu::display::infoframe;
 use nv_win_core::gpu::display::pointer::{self, Picture};
 use nv_win_core::gpu::display::timing::{Modes, Timing};
 use nv_win_core::gpu::MmioAccess;
@@ -688,6 +689,7 @@ impl Screens {
             return false;
         }
         let (id, sor) = (o.id, o.sor);
+        o.describe(card.bar0, h, &want.mode);
         let mut m = Methods::new();
         let table = self.output_table(want.output);
         evo::head_on(&mut m, h, id, &want.mode, &want.view, table);
@@ -1353,6 +1355,21 @@ impl Output {
             0,
         );
         status == 0
+    }
+
+    /// Tells an HDMI monitor about the picture of head `h`. All others get no such packet.
+    fn describe(&self, bar0: &mut MappedBar0, h: usize, mode: &Timing) {
+        let at = infoframe::registers(h);
+        let control = bar0.read32(at) & !1;
+        bar0.write32(at, control);
+        if self.display_port || !self.modes.hdmi {
+            return;
+        }
+        let words = infoframe::avi(mode, self.modes.range);
+        for (word, at) in words.into_iter().zip((at + 8..).step_by(4)) {
+            bar0.write32(at, word);
+        }
+        bar0.write32(at, control | 1);
     }
 
     fn train(&mut self, card: &mut Card<'_>, h: usize, mode: &Timing) -> bool {
