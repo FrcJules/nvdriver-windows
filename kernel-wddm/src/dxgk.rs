@@ -4412,6 +4412,8 @@ unsafe fn notify_dma_finished_sync(
 const GIVE_UP_US: u64 = 60_000_000;
 /// While a channel stands still, the error reports of GSP-RM are read this often.
 const READ_ERRORS_US: u64 = 20_000;
+/// How often the poller looks whether a monitor has come or gone.
+const HEAR_US: u64 = 250_000;
 /// Nothing has finished for this long: the job is a long one, and the poller sleeps between two looks.
 const LONG_JOB_US: u64 = 3_000;
 /// The poller stays awake this long after the last job.
@@ -4654,6 +4656,7 @@ unsafe extern "system" fn hw_completion_poller(start_ctx: Pvoid) {
     let mut next_watch_us = 0u64;
     let mut next_errors_us = 0u64;
     let mut read_errors = false;
+    let mut next_hear_us = 0u64;
     let mut urgent = false;
     let mut clk = ClkLogState::default();
     let mut load = clock_boost::Load::default();
@@ -4835,6 +4838,11 @@ unsafe extern "system" fn hw_completion_poller(start_ctx: Pvoid) {
         }
         if !boost_done {
             boost_done = unsafe { boost_clocks_once(ctx) };
+        }
+        let now_us = crate::nt::qpc_us();
+        if now_us >= next_hear_us && !ctx.screens.is_empty() {
+            next_hear_us = now_us + HEAR_US;
+            vidpn::hear(ctx);
         }
         unsafe { boost_under_load(ctx, any_pending, cuda, &mut load) };
         unsafe { clk_tick(ctx, any_pending, &mut clk) };

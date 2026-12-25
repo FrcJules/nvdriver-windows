@@ -108,6 +108,7 @@ pub unsafe fn boot_live(
         let p = unsafe { run_once(pci) }.map(|gsp| {
             unsafe {
                 Ga10xLive {
+                    hotplug: false,
                     gsp,
                     os: core::ptr::null_mut(),
                 }
@@ -136,6 +137,7 @@ pub unsafe fn boot_live(
     unsafe { klog::flush_to_file() };
     match r {
         Ok(gsp) => Ok(Ga10xLive {
+            hotplug: false,
             gsp,
             os: pci.cast(),
         }),
@@ -190,6 +192,8 @@ fn gmc_profile_index() -> Option<usize> {
 pub struct Ga10xLive {
     gsp: *mut gsp::Ga10xGsp,
     os: *mut Ga10xOs,
+    /// A monitor has come or gone since [`Self::take_hotplug`].
+    hotplug: bool,
 }
 
 // The session is only touched under the adapter's GSP lock.
@@ -200,6 +204,7 @@ impl Ga10xLive {
     pub const NONE: Self = Self {
         gsp: core::ptr::null_mut(),
         os: core::ptr::null_mut(),
+        hotplug: false,
     };
 
     /// Whether a GA10x GSP-RM session is running.
@@ -239,7 +244,7 @@ impl Ga10xLive {
             return 0;
         }
         let g = unsafe { &mut *self.gsp };
-        // Nothing on Windows consumes GSP-RM's posted (client notifier) events: empty the ring here, or once it
+        // Of GSP-RM's posted (client notifier) events only those about monitors matter: empty the ring here, or once it
         // holds 256 the drain stops reading the queue for good and RC / Xid / fault events are never seen.
         let (mut total, mut posted) = (0usize, 0u32);
         for _ in 0..8 {
@@ -247,6 +252,7 @@ impl Ga10xLive {
             total += n;
             let mut popped = 0u32;
             while let Some(ev) = g.take_posted_event() {
+                self.hotplug |= ev.event == crate::screens::HOTPLUG;
                 if posted < 4 {
                     klog::record(
                         b"G10post",
@@ -267,6 +273,14 @@ impl Ga10xLive {
             klog::record(b"G10drn", total as u64, u64::from(posted), 0, 0);
         }
         total
+    }
+
+    /// Reads what GSP-RM has sent, if there is anything, and tells whether a monitor has come or gone since the last call.
+    pub fn take_hotplug(&mut self) -> bool {
+        if unsafe { self.gsp.as_ref() }.is_some_and(|g| g.has_pending_msgq()) {
+            self.drain_events();
+        }
+        core::mem::take(&mut self.hotplug)
     }
 
     /// Whether GSP-RM uses the 6xx (GMCAPI) queues.

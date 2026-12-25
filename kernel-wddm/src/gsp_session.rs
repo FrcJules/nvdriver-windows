@@ -2475,6 +2475,11 @@ impl GspRuntimeSession {
         }
     }
 
+    /// [`crate::ga10x::Ga10xLive::take_hotplug`]
+    pub fn take_hotplug(&mut self) -> bool {
+        self.ready && self.ga10x.take_hotplug()
+    }
+
     /// Drains any pending asynchronous GSP-RM events from `msgq` and logs them to `klog`
     /// (exposes `MMU_FAULT_QUEUED 0x1005`, `RC_TRIGGERED 0x1004`, `OS_ERROR_LOG 0x1006`).
     #[inline(never)]

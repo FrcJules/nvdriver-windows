@@ -218,6 +218,37 @@ pub(super) fn detect(ctx: &mut WddmAdapterContext, request: u32) -> NtStatusRaw 
     SUCCESS
 }
 
+/// Tells Windows about monitors that have come or gone. From a thread of the driver, at PASSIVE_LEVEL. It does not wait for
+/// others: who holds the lock may wait for this thread.
+pub(super) fn hear(ctx: &mut WddmAdapterContext) {
+    let changed = {
+        let Some(_owner) = GspLockGuard::try_acquire(&ctx.gsp_lock) else {
+            return;
+        };
+        let Some(screens) = (unsafe { ctx.screens.get() }) else {
+            return;
+        };
+        let Some(gsp) = (unsafe { ctx.gsp_session.as_mut() }) else {
+            return;
+        };
+        if !gsp.take_hotplug() {
+            return;
+        }
+        let (bar0, own) = (&mut ctx.bar0_map, &ctx.shared.own);
+        let changed = screens.look(&mut Card { gsp, bar0, own });
+        let news = (0..screens.outputs().len())
+            .filter(|&i| screens.outputs()[i].id & changed != 0)
+            .fold(0, |news, i| news | 1 << i);
+        screens.news.fetch_or(news, Ordering::AcqRel);
+        changed
+    };
+    // `ScrHear`: the outputs that have changed.
+    klog::record(b"ScrHear", u64::from(changed), 0, 0, 0);
+    if changed != 0 {
+        indicate(ctx);
+    }
+}
+
 /// `DxgkCbIndicateConnectorChange`: Windows calls `DxgkDdiQueryConnectionChange` until there is nothing new.
 fn indicate(ctx: &WddmAdapterContext) {
     if let Some(call) = unsafe { callback(ctx, 0x150) } {

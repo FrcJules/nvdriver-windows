@@ -27,6 +27,8 @@ const COMMON: u32 = 0xcaf0_d003;
 const DISPLAY: u32 = 0xcaf0_d004;
 const CHANNEL: u32 = 0xcaf0_d100;
 const POINTER: u32 = 0xcaf0_d200;
+/// The event that GSP-RM sends when a monitor comes or goes.
+pub const HOTPLUG: u32 = 0xcaf0_d300;
 
 const PAGE: usize = 0x1000;
 /// Push buffers of the core channel and of one window for each head, then the notifier of the core channel.
@@ -364,6 +366,9 @@ impl Screens {
         if self.count == 0 {
             return 0;
         }
+        // Without it the monitors of now still work.
+        let heard = Self::hear_of_monitors(card);
+        klog::record(b"ScrPlug", u64::from(heard[0]), u64::from(heard[1]), 0, 0);
         self.system = unsafe { DmaAllocation::alloc_coherent(SYSTEM_BYTES, DEFAULT_DMA_MAX_PHYS) };
         self.instance = OwnVram::alloc(card.own, ALL_BYTES);
         let (Some(system), Some(instance)) = (&self.system, &self.instance) else {
@@ -416,6 +421,32 @@ impl Screens {
             }
         }
         0
+    }
+
+    /// Asks GSP-RM to tell when a monitor comes or goes, as Linux (nouveau) and NVIDIA's open driver do. The two answers.
+    fn hear_of_monitors(card: &mut Card<'_>) -> [u32; 2] {
+        /// `NV01_EVENT_KERNEL_CALLBACK_EX`
+        const CALLBACK: u32 = 0x7e;
+        /// `NV01_EVENT_CLIENT_RM`
+        const FOR_US: u32 = 0x0400_0000;
+        /// `NV2080_NOTIFIERS_HOTPLUG`
+        const MONITORS: u32 = 1;
+        /// `NV2080_CTRL_EVENT_SET_NOTIFICATION_ACTION_REPEAT`
+        const EACH_TIME: u32 = 2;
+        // `NV0005_ALLOC_PARAMETERS`: client, source, class, what, and a pointer that GSP-RM does not use.
+        let mut p = [0u8; 24];
+        fill(&mut p, 0, &[CLIENT, 0, CALLBACK, FOR_US | MONITORS]);
+        let made = card.alloc(SUBDEVICE, HOTPLUG, CALLBACK, &mut p);
+        if made != 0 {
+            return [made, u32::MAX];
+        }
+        // `NV2080_CTRL_CMD_EVENT_SET_NOTIFICATION`
+        let mut p = [0u8; 20];
+        fill(&mut p, 0, &[MONITORS, EACH_TIME]);
+        let on =
+            card.gsp
+                .forward_rm_control_obj_live(card.bar0, CLIENT, SUBDEVICE, 0x2080_0301, &mut p);
+        [made, code(on)]
     }
 
     #[inline(never)]
