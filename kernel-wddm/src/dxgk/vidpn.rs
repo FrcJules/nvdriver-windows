@@ -8,7 +8,7 @@
 use super::*;
 use crate::screens::{Card, Screens, Want};
 use core::sync::atomic::AtomicPtr;
-use nv_win_core::gpu::display::evo::{self, View, HEADS};
+use nv_win_core::gpu::display::evo::{self, Area, View, HEADS};
 use nv_win_core::gpu::display::pointer::Picture;
 use nv_win_core::gpu::display::timing::Timing;
 
@@ -875,7 +875,9 @@ pub(super) unsafe fn show(
         return true;
     };
     screens.by_kind[0].fetch_add(1, Ordering::Relaxed);
-    flip(screens, bar0, source, segment, address, allocation, 0, now)
+    flip(
+        screens, bar0, source, segment, address, allocation, 0, None, now,
+    )
 }
 
 /// `address` is the one Windows gives: it counts from the start of the video memory, so it already has the `BaseAddress` of the
@@ -889,6 +891,7 @@ fn flip(
     address: u64,
     allocation: Pvoid,
     name: u64,
+    place: Option<(Area, Area)>,
     now: bool,
 ) -> bool {
     let shape = unsafe { allocation::shape(allocation) };
@@ -896,7 +899,7 @@ fn flip(
     let Some(shape) = shape else {
         return false;
     };
-    screens.flip(bar0, source, &shape, address, name, now)
+    screens.flip(bar0, source, &shape, address, name, place, now)
 }
 
 /// `DXGKARG_SETPOINTERSHAPE`
@@ -1008,21 +1011,48 @@ struct Plane {
 #[repr(C)]
 struct After {
     source: u32,
+    finish: Finish,
+}
+
+/// `DXGK_MULTIPLANE_OVERLAY_POST_COMPOSITION`: what happens to the picture when its planes are together.
+#[repr(C)]
+pub struct Finish {
     flags: u32,
     from: Area,
     to: Area,
     rotation: u32,
 }
 
-/// `RECT`
-type Area = [i32; 4];
+impl Finish {
+    fn moves(&self) -> Option<(Area, Area)> {
+        (self.from != self.to).then_some((self.from, self.to))
+    }
+
+    /// `Ok(None)`: the picture stays as it is. `Err`: the card cannot do it on this head.
+    fn view(&self, screens: &Screens, usual: &View) -> Result<Option<View>, ()> {
+        if self.flags != 0 || self.rotation != UPRIGHT {
+            return Err(());
+        }
+        let Some((from, to)) = self.moves() else {
+            return Ok(None);
+        };
+        // One scaler: it cannot do this on top of what the mode wants from it.
+        if !usual.is_whole() {
+            return Err(());
+        }
+        View::placed(from, to, usual.to, screens.widest)
+            .map(Some)
+            .ok_or(())
+    }
+}
+
 /// `D3DDDI_ROTATION_IDENTITY`
 const UPRIGHT: u32 = 1;
 
 impl Plane {
-    /// The head has one window, which shows a whole surface as big as the picture: no scaling, no turning, no blending, and
-    /// the colours of SDR.
-    fn is_possible(&self, screens: &Screens) -> bool {
+    /// The head has one window, which shows a whole surface as big as the desktop: no turning, no blending, and the colours of
+    /// SDR. What `finish` wants is done by the head behind it.
+    fn is_possible(&self, screens: &Screens, finish: Option<&Finish>) -> bool {
         const MIRRORED: u32 = 3;
         let Some(shape) = (unsafe { allocation::shape(self.allocation) }) else {
             return false;
@@ -1030,7 +1060,10 @@ impl Plane {
         let whole = [0, 0, shape.width as i32, shape.height as i32];
         let plain = (self.layer, self.flags & MIRRORED, self.blend, self.colours) == (0, 0, 0, 0);
         let same = [self.from, self.to, self.seen] == [whole; 3];
-        let fits = |want: &Want| want.view.from == (shape.width, shape.height);
+        let fits = |want: &Want| {
+            let view = finish.map_or(Ok(None), |f| f.view(screens, &want.view));
+            view.is_ok_and(|v| v.unwrap_or(want.view).from == (shape.width, shape.height))
+        };
         let mut heads = screens
             .wants()
             .into_iter()
@@ -1059,15 +1092,18 @@ pub(super) unsafe fn check_planes(ctx: &mut WddmAdapterContext, args: &mut Plane
             let twice = planes[..i]
                 .iter()
                 .any(|p| unsafe { (**p).source } == plane.source);
-            twice || !plane.is_possible(screens)
+            let finish = after.iter().map(|a| unsafe { &**a });
+            let finish = finish.filter(|a| a.source == plane.source).last();
+            twice || !plane.is_possible(screens, finish.map(|a| &a.finish))
         };
         (0..planes.len()).find(|&i| bad(i))
     });
-    let changed = after.iter().any(|a| {
-        let a = unsafe { &**a };
-        a.flags != 0 || a.from != a.to || a.rotation != UPRIGHT
+    // Each one belongs to a plane that was looked at.
+    let lost = after.iter().any(|a| {
+        let source = unsafe { (**a).source };
+        !planes.iter().any(|p| unsafe { (**p).source } == source)
     });
-    let possible = matches!(failing, Some(None)) && !changed;
+    let possible = matches!(failing, Some(None)) && !lost;
     args.supported = u32::from(possible);
     args.failing = failing.flatten().unwrap_or(0) as u32 & 0xf;
     static ASKED: AtomicU32 = AtomicU32::new(0);
@@ -1160,6 +1196,7 @@ pub(super) unsafe fn show_planes(
         address,
         allocation,
         name,
+        unsafe { args.after.as_ref() }.and_then(Finish::moves),
         flags & AT_ONCE != 0,
     );
     if !shown {

@@ -13,7 +13,7 @@ use crate::pci::MappedBar0;
 use core::mem::size_of;
 use core::sync::atomic::{fence, AtomicBool, AtomicU32, AtomicU64, Ordering};
 use nv_win_abi::NvStatus;
-use nv_win_core::gpu::display::evo::{self, Link, Memory, Methods, View, HEADS};
+use nv_win_core::gpu::display::evo::{self, Area, Link, Memory, Methods, View, When, HEADS};
 use nv_win_core::gpu::display::pointer::{self, Picture};
 use nv_win_core::gpu::display::timing::{Modes, Timing};
 use nv_win_core::gpu::MmioAccess;
@@ -85,6 +85,12 @@ struct Head {
     offset: AtomicU32,
     /// The last surface: size, how it is in memory, GPU address.
     last: [AtomicU64; 3],
+    /// [`View::words`]: where the desktop is to be, where it is, and where it is when a flip does not name a place.
+    asked: [AtomicU32; 3],
+    placed: [AtomicU32; 3],
+    usual: [AtomicU32; 3],
+    /// An update of the core channel waits for the next one of the window.
+    tied: AtomicBool,
     pictures: AtomicU32,
     flips: AtomicU32,
     /// The channel had no room for the last surface: the next picture tries again. And how often that was.
@@ -94,20 +100,36 @@ struct Head {
     busy: AtomicBool,
 }
 
+/// Runs `job` when nobody else has `busy`. Windows flips at any IRQL, also at DIRQL: without interrupts, or a flip could come
+/// on this processor in the middle of `job` and wait for ever.
+fn alone<T>(busy: &AtomicBool, job: impl FnOnce() -> T) -> T {
+    let flags: u64;
+    unsafe { core::arch::asm!("pushfq", "pop {}", "cli", out(reg) flags) };
+    while busy.swap(true, Ordering::Acquire) {
+        core::hint::spin_loop();
+    }
+    let done = job();
+    busy.store(false, Ordering::Release);
+    if flags & INTERRUPTS != 0 {
+        unsafe { core::arch::asm!("sti", options(nomem, nostack)) };
+    }
+    done
+}
+
+fn keep(slots: &[AtomicU32; 3], words: [u32; 3]) {
+    for (slot, word) in slots.iter().zip(words) {
+        slot.store(word, Ordering::Relaxed);
+    }
+}
+
+fn kept(slots: &[AtomicU32; 3]) -> [u32; 3] {
+    [0, 1, 2].map(|i: usize| slots[i].load(Ordering::Relaxed))
+}
+
 impl Head {
-    /// Runs `job` when nobody else changes what the window shows. Windows flips at any IRQL, also at DIRQL: without
-    /// interrupts, or a flip could come on this processor in the middle of `job` and wait for ever.
+    /// Runs `job` when nobody else changes what the window shows.
     fn alone(&self, job: impl FnOnce()) {
-        let flags: u64;
-        unsafe { core::arch::asm!("pushfq", "pop {}", "cli", out(reg) flags) };
-        while self.busy.swap(true, Ordering::Acquire) {
-            core::hint::spin_loop();
-        }
-        job();
-        self.busy.store(false, Ordering::Release);
-        if flags & INTERRUPTS != 0 {
-            unsafe { core::arch::asm!("sti", options(nomem, nostack)) };
-        }
+        alone(&self.busy, job);
     }
 
     /// The end of a picture gives an interrupt while Windows or a waiting surface needs it.
@@ -147,6 +169,8 @@ pub struct Screens {
     system: Option<DmaAllocation>,
     instance: Option<OwnVram>,
     channels: [Channel; HEADS + 1],
+    /// Someone writes into the core channel. Who has a head may take it, never the other way round.
+    core_busy: AtomicBool,
     slots: [u64; evo::HASH_SLOTS / 64],
     objects: u32,
     heads: [Head; HEADS],
@@ -579,9 +603,14 @@ impl Screens {
         let head = &self.heads[h];
         head.open.store(false, Ordering::Release);
         card.bar0.write32(evo::timing_enable(h), 0);
-        let mut m = Methods::new();
-        evo::blank(&mut m);
-        self.push(card.bar0, 1 + h, &m);
+        if head.tied.load(Ordering::Relaxed) {
+            // The core channel waits for this window, so the next update must find room.
+            self.drain(card, 1 + h);
+        }
+        head.alone(|| {
+            head.waiting.store(false, Ordering::Relaxed);
+            self.show_nothing(card.bar0, h);
+        });
         self.drain(card, 1 + h);
         let sor = self.outputs[was.output].sor;
         let mut m = Methods::new();
@@ -608,6 +637,10 @@ impl Screens {
         }
         let head = &mut self.heads[h];
         head.now = Some(*want);
+        for slots in [&head.asked, &head.placed, &head.usual] {
+            keep(slots, want.view.words());
+        }
+        head.tied.store(false, Ordering::Relaxed);
         head.source.store(want.source, Ordering::Relaxed);
         head.target.store(want.target, Ordering::Relaxed);
         head.open.store(true, Ordering::Release);
@@ -794,8 +827,16 @@ impl Screens {
         pause(20);
     }
 
-    /// Gives a channel its methods. False when there is no room yet. Any IRQL; one caller at a time for each channel.
+    /// Gives a channel its methods. False when there is no room yet. Any IRQL; one caller at a time for each window.
     fn push(&self, bar0: &mut MappedBar0, channel: usize, m: &Methods) -> bool {
+        if channel == 0 {
+            alone(&self.core_busy, || self.write(bar0, channel, m))
+        } else {
+            self.write(bar0, channel, m)
+        }
+    }
+
+    fn write(&self, bar0: &mut MappedBar0, channel: usize, m: &Methods) -> bool {
         let Some(system) = &self.system else {
             return false;
         };
@@ -826,8 +867,9 @@ impl Screens {
         true
     }
 
-    /// Shows a surface on every head of `source`, from the next picture on. `name`: what Windows calls its address. Any IRQL.
-    /// False when the window cannot show it.
+    /// Shows a surface on every head of `source`, from the next picture on, and the desktop as `place` says
+    /// (which part goes where) or where it usually is. `name`: what Windows calls its address. Any IRQL. False when the window cannot show it.
+    #[allow(clippy::too_many_arguments)]
     pub fn flip(
         &self,
         bar0: &mut MappedBar0,
@@ -835,6 +877,7 @@ impl Screens {
         shape: &Shape,
         address: u64,
         name: u64,
+        place: Option<(Area, Area)>,
         now: bool,
     ) -> bool {
         if evo::shows(shape).is_none() {
@@ -849,6 +892,10 @@ impl Screens {
                 {
                     slot.store(value, Ordering::Relaxed);
                 }
+                let usual = kept(&head.usual);
+                let whole = (usual[1] & 0xffff, usual[1] >> 16);
+                let view = place.and_then(|(from, to)| View::placed(from, to, whole, self.widest));
+                keep(&head.asked, view.map_or(usual, |v| v.words()));
                 // Before the engine can be ready with it, and in this order for `picture_ends`.
                 head.offset.store((address >> 8) as u32, Ordering::Relaxed);
                 head.next.store(name, Ordering::Release);
@@ -869,15 +916,61 @@ impl Screens {
         let (true, Some(format)) = (size != 0, evo::shows(&shape)) else {
             return;
         };
-        let mut m = Methods::new();
-        evo::flip(&mut m, &shape, format, address, self.tables(), now);
-        let full = !self.push(bar0, 1 + h, &m);
+        let asked = kept(&head.asked);
+        let moves = kept(&head.placed) != asked;
+        // One change of the place at a time: a second update of the core channel would wait for a second one of the window. The
+        // surface does not fit into the place before, so black goes with that one.
+        let behind = moves && head.tied.load(Ordering::Relaxed);
+        if behind {
+            self.show_nothing(bar0, h);
+        }
+        let full = behind
+            || !self.show_at(bar0, h, moves.then_some(asked), now, |m, when| {
+                evo::flip(m, &shape, format, address, self.tables(), when);
+            });
         if full {
             head.late.fetch_add(1, Ordering::Relaxed);
         }
         if head.waiting.swap(full, Ordering::Relaxed) != full {
             head.listen(bar0, h);
         }
+    }
+
+    /// Gives the window of head `h` what `flip` writes, together with a new place of the desktop if there is one. False when a
+    /// channel has no room.
+    fn show_at(
+        &self,
+        bar0: &mut MappedBar0,
+        h: usize,
+        place: Option<[u32; 3]>,
+        now: bool,
+        flip: impl FnOnce(&mut Methods, When),
+    ) -> bool {
+        let head = &self.heads[h];
+        if let Some(place) = place {
+            let mut m = Methods::new();
+            evo::place(&mut m, h, place);
+            evo::core_update_with(&mut m, h);
+            if !self.push(bar0, 0, &m) {
+                return false;
+            }
+            keep(&head.placed, place);
+            head.tied.store(true, Ordering::Relaxed);
+        }
+        let when = if head.tied.load(Ordering::Relaxed) {
+            When::Tied
+        } else if now {
+            When::AtOnce
+        } else {
+            When::NextPicture
+        };
+        let mut m = Methods::new();
+        flip(&mut m, when);
+        let sent = self.push(bar0, 1 + h, &m);
+        if sent {
+            head.tied.store(false, Ordering::Relaxed);
+        }
+        sent
     }
 
     /// Keeps the last surface that Windows wanted to show for [`Screens::log`]. Any IRQL.
@@ -906,11 +999,19 @@ impl Screens {
     pub fn blank(&self, bar0: &mut MappedBar0, source: u32) {
         for (h, head) in self.of_source(source) {
             head.alone(|| {
-                let mut m = Methods::new();
-                evo::blank(&mut m);
                 head.waiting.store(false, Ordering::Relaxed);
-                self.push(bar0, 1 + h, &m);
+                self.show_nothing(bar0, h);
             });
+        }
+    }
+
+    /// The window of head `h` shows nothing, from the next picture on.
+    fn show_nothing(&self, bar0: &mut MappedBar0, h: usize) {
+        let tied = &self.heads[h].tied;
+        let mut m = Methods::new();
+        evo::blank(&mut m, tied.load(Ordering::Relaxed));
+        if self.push(bar0, 1 + h, &m) {
+            tied.store(false, Ordering::Relaxed);
         }
     }
 

@@ -728,6 +728,8 @@ pub struct DxgkArgSetVidPnSourceAddressMpo3 {
     pub output_flags: u32,
     pub plane_count: u32,
     pub planes: *const *mut Pvoid,
+    /// `DXGK_MULTIPLANE_OVERLAY_POST_COMPOSITION`, or null.
+    pub after: *const vidpn::Finish,
 }
 
 /// WDDM `DXGKARG_CREATEPROCESS` (`+0x00`: `hDxgkProcess`, `+0x08`: `hKmdProcess` out, `+0x10`: `Flags`).
@@ -7771,13 +7773,20 @@ unsafe extern "system" fn dxgk_ddi_get_multi_plane_overlay_caps(
     NtStatus::SUCCESS.raw()
 }
 
+/// 4.0 as a `float`. A larger picture needs no more of the scaler; this is what was tried.
+const FOUR_TIMES: u32 = 0x4080_0000;
+
 /// `DxgkDdiGetPostCompositionCaps`: source, how much the finished picture can be stretched and shrunk.
 unsafe extern "system" fn dxgk_ddi_get_post_composition_caps(
-    _context: Pvoid,
+    context: Pvoid,
     caps: *mut [u32; 3],
 ) -> NtStatusRaw {
+    let scales = !context.is_null() && {
+        let ctx = unsafe { &*context.cast::<WddmAdapterContext>() };
+        unsafe { ctx.screens.get() }.is_some_and(|s| s.widest != 0)
+    };
     if let Some([_, can @ ..]) = unsafe { caps.as_mut() } {
-        *can = [AS_IT_IS; 2];
+        *can = [if scales { FOUR_TIMES } else { AS_IT_IS }, AS_IT_IS];
     }
     NtStatus::SUCCESS.raw()
 }

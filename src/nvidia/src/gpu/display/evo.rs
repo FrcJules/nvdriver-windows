@@ -177,12 +177,16 @@ pub const fn widest([can, pixels]: [u32; 2]) -> u32 {
     }
 }
 
-/// The size of a desktop, and the size that it gets in the middle of the picture of the monitor.
+/// The size of a desktop, the size that it gets on the monitor, and how far its middle is from that of the monitor.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct View {
     pub from: (u32, u32),
     pub to: (u32, u32),
+    pub off: (i32, i32),
 }
+
+/// `RECT`: left, top, right, bottom.
+pub type Area = [i32; 4];
 
 impl View {
     /// `D3DKMDT_VIDPN_PRESENT_PATH_SCALING`. As a bit of what a path supports, each one is `1 << (value - 1)`.
@@ -197,7 +201,11 @@ impl View {
     pub fn new(from: (u32, u32), whole: (u32, u32), scaling: u32, widest: u32) -> Option<Self> {
         let ((w, h), (width, height)) = (from, whole);
         if from == whole {
-            return Some(Self { from, to: whole });
+            return Some(Self {
+                from,
+                to: whole,
+                off: (0, 0),
+            });
         }
         let larger = w != 0 && h != 0 && w <= width && h <= height;
         if !larger || w > widest || scaling == Self::IDENTITY {
@@ -210,7 +218,52 @@ impl View {
             _ if width * h > height * w => ((height * w / h) & !1, height),
             _ => (width, (width * h / w) & !1),
         };
-        Some(Self { from, to })
+        Some(Self {
+            from,
+            to,
+            off: (0, 0),
+        })
+    }
+
+    /// The desktop fills the monitor as it is.
+    pub fn is_whole(&self) -> bool {
+        self.from == self.to && self.off == (0, 0)
+    }
+
+    /// The whole desktop, `from`, goes to the place `to` of a monitor of `whole`. `None` when the head cannot do that.
+    pub fn placed(from: Area, to: Area, whole: (u32, u32), widest: u32) -> Option<Self> {
+        let [left, top, right, bottom] = from;
+        let (w, h) = (u32::try_from(right).ok()?, u32::try_from(bottom).ok()?);
+        let [x, y, end, under] = to;
+        let (width, height) = (i32::try_from(whole.0).ok()?, i32::try_from(whole.1).ok()?);
+        let inside = 0 <= x && x < end && end <= width && 0 <= y && y < under && under <= height;
+        if (left, top) != (0, 0) || w == 0 || h == 0 || !inside {
+            return None;
+        }
+        let size = ((end - x) as u32, (under - y) as u32);
+        let scaled = size != (w, h);
+        if size.0 < w || size.1 < h || scaled && w > widest {
+            return None;
+        }
+        // As NVIDIA's open driver counts it.
+        let off = (
+            (size.0 as i32 - width) / 2 + x,
+            (size.1 as i32 - height) / 2 + y,
+        );
+        Some(Self {
+            from: (w, h),
+            to: size,
+            off,
+        })
+    }
+
+    /// The three words of the head: size in, size out, place.
+    pub const fn words(&self) -> [u32; 3] {
+        [
+            xy(self.from.0, self.from.1),
+            xy(self.to.0, self.to.1),
+            xy(self.off.0 as u32 & 0xffff, self.off.1 as u32 & 0xffff),
+        ]
     }
 
     /// The bits of what the path between these sizes supports. `None`: not known yet.
@@ -259,9 +312,7 @@ pub fn head_on(m: &mut Methods, head: usize, id: u32, t: &Timing, view: &View, t
     // As the usage bounds: room for a pointer of 256 x 256, and larger pictures.
     m.put(at + 0x2030, &[0x1114]);
     m.put(at + 0x2048, &[0]);
-    m.put(at + 0x204c, &[xy(view.from.0, view.from.1)]);
-    // Its place is counted from the middle.
-    m.put(at + 0x2058, &[xy(view.to.0, view.to.1), 0]);
+    place(m, head, view.words());
     m.put(at + 0x2218, &[0x1_0002]);
     let table = (tables + TABLE_BYTES as u64) >> 8;
     m.put(
@@ -272,6 +323,21 @@ pub fn head_on(m: &mut Methods, head: usize, id: u32, t: &Timing, view: &View, t
     m.put(window, &[head as u32]);
     m.put(window + 4, &[0x3b7]);
     m.put(window + 0xc, &[0x0400_0400, 0x11_0000 | width]);
+}
+
+/// Head `head` shows its desktop at another place: [`View::words`].
+pub fn place(m: &mut Methods, head: usize, [from, to, off]: [u32; 3]) {
+    let at = head as u32 * 0x400;
+    m.put(at + 0x204c, &[from]);
+    m.put(at + 0x2058, &[to, off]);
+}
+
+/// Ends the methods of the core channel with an update that waits for the next one of the window of `head`, if that one is
+/// `tied`: both show in the same picture. It has no notifier.
+pub fn core_update_with(m: &mut Methods, head: usize) {
+    m.put(0x20c, &[0]);
+    m.put(0x218, &[0, 1 << window_of(head)]);
+    m.put(0x200, &[1]);
 }
 
 /// Head `head` lays this picture over its own: its address and the number of its square ([`super::pointer::square`]).
@@ -317,11 +383,20 @@ pub fn shows(s: &Shape) -> Option<u32> {
     (fits && known && s.block[0] <= 5).then_some(format)
 }
 
-/// The window shows the surface at `address` of the video memory, from the next picture on, or without `tearing` guard at once.
-/// `tables`: where [`table`] is.
-pub fn flip(m: &mut Methods, s: &Shape, format: u32, address: u64, tables: u64, tearing: bool) {
+/// When a surface comes to the monitor.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum When {
+    /// In the middle of a picture.
+    AtOnce,
+    NextPicture,
+    /// With the next picture, together with the update of [`core_update_with`], which waits for it.
+    Tied,
+}
+
+/// The window shows the surface at `address` of the video memory, as `when` says. `tables`: where [`table`] is.
+pub fn flip(m: &mut Methods, s: &Shape, format: u32, address: u64, tables: u64, when: When) {
     let size = xy(s.width, s.height);
-    m.put(0x308, &[if tearing { 0x10 } else { 1 }]);
+    m.put(0x308, &[if when == When::AtOnce { 0x10 } else { 1 }]);
     let storage = if s.tiled { s.block[0] } else { 0x10 };
     m.put(0x224, &[size, storage, format, s.pitch >> 6]);
     let memory = if s.tiled { TILED_MEMORY } else { PITCH_MEMORY };
@@ -336,19 +411,19 @@ pub fn flip(m: &mut Methods, s: &Shape, format: u32, address: u64, tables: u64, 
     const RGBA16F: u32 = 0xca;
     let table = if format == RGBA16F { 0 } else { PITCH_MEMORY };
     m.put(0x440, &[TABLE, table, (tables >> 8) as u32]);
-    window_update(m);
+    window_update(m, when == When::Tied);
 }
 
-/// The window shows nothing: the head sends black.
-pub fn blank(m: &mut Methods) {
+/// The window shows nothing: the head sends black. `tied`: [`When::Tied`].
+pub fn blank(m: &mut Methods, tied: bool) {
     m.put(0x308, &[1]);
     m.put(0x240, &[0]);
-    window_update(m);
+    window_update(m, tied);
 }
 
-fn window_update(m: &mut Methods) {
+fn window_update(m: &mut Methods, tied: bool) {
     m.put(0x21c, &[0]);
-    m.put(0x370, &[0, 0]);
+    m.put(0x370, &[u32::from(tied), 0]);
     m.put(0x200, &[1]);
 }
 
@@ -516,6 +591,7 @@ mod tests {
     const WHOLE: View = View {
         from: (2560, 1080),
         to: (2560, 1080),
+        off: (0, 0),
     };
 
     fn values(m: &Methods) -> Vec<(u32, u32)> {
@@ -574,6 +650,47 @@ mod tests {
         assert_eq!(View::new(hd, wide, View::ASPECT, 0), None);
         assert!(View::new(hd, hd, View::ASPECT, 0).is_some());
         assert_eq!(View::support(Some(hd), Some(wide), 0), 1);
+    }
+
+    #[test]
+    fn a_desktop_goes_where_windows_wants_it() {
+        let wide = (2560, 1080);
+        let words = |from, to| View::placed(from, to, wide, 5120).map(|v| v.words());
+        let hd = [0, 0, 1920, 1080];
+        // What Windows 11 asks for with a 1920x1080 desktop on this monitor.
+        let middle = [0x0438_0780, 0x0438_0780, 0];
+        assert_eq!(words(hd, [320, 0, 2240, 1080]), Some(middle));
+        assert_eq!(
+            words(hd, [0, 0, 1920, 1080]),
+            Some([middle[0], middle[1], 0xfec0])
+        );
+        assert_eq!(
+            words([0, 0, 1280, 540], [0, 0, 2560, 1080]).map(|w| w[1]),
+            Some(0x0438_0a00)
+        );
+        // Part of the desktop, a smaller picture, one that leaves the monitor, one that is empty.
+        assert_eq!(words([8, 0, 1920, 1080], [320, 0, 2240, 1080]), None);
+        assert_eq!(words(hd, [320, 0, 1600, 720]), None);
+        assert_eq!(words(hd, [700, 0, 2620, 1080]), None);
+        assert_eq!(words([0; 4], [0; 4]), None);
+        // A head without a scaler can still move a desktop.
+        assert!(View::placed(hd, [320, 0, 2240, 1080], wide, 0).is_some());
+        assert_eq!(
+            View::placed([0, 0, 1280, 540], [0, 0, 2560, 1080], wide, 0),
+            None
+        );
+    }
+
+    #[test]
+    fn a_new_place_and_its_surface_wait_for_each_other() {
+        let mut m = Methods::new();
+        core_update_with(&mut m, 1);
+        assert_eq!(values(&m), [(0x20c, 0), (0x218, 0), (0x21c, 4), (0x200, 1)]);
+        for tied in [false, true] {
+            let mut m = Methods::new();
+            blank(&mut m, tied);
+            assert!(values(&m).contains(&(0x370, u32::from(tied))));
+        }
     }
 
     #[test]
@@ -637,14 +754,14 @@ mod tests {
         };
         let format = shows(&s).unwrap();
         let mut m = Methods::new();
-        flip(&mut m, &s, format, 0x1234_5600, 0x8000, false);
+        flip(&mut m, &s, format, 0x1234_5600, 0x8000, When::NextPicture);
         let v = values(&m);
         let of = |method| v.iter().find(|(m, _)| *m == method).unwrap().1;
         assert_eq!((of(0x228), of(0x22c), of(0x230)), (4, 0xcf, 160));
         assert_eq!((of(0x240), of(0x260)), (TILED_MEMORY, 0x12_3456));
         s.tiled = false;
         let mut m = Methods::new();
-        flip(&mut m, &s, format, 0, 0, true);
+        flip(&mut m, &s, format, 0, 0, When::AtOnce);
         let v = values(&m);
         assert!(v.contains(&(0x228, 0x10)) && v.contains(&(0x240, PITCH_MEMORY)));
         assert!(v.contains(&(0x308, 0x10)));
