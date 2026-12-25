@@ -9,6 +9,7 @@ use super::*;
 use crate::screens::{Card, Screens, Want};
 use core::sync::atomic::AtomicPtr;
 use nv_win_core::gpu::display::evo::{self, Area, View, HEADS};
+use nv_win_core::gpu::display::gamma::{self, Ramp};
 use nv_win_core::gpu::display::pointer::Picture;
 use nv_win_core::gpu::display::timing::Timing;
 
@@ -931,6 +932,59 @@ fn flip(
         return false;
     };
     screens.flip(bar0, source, &shape, address, name, place, now)
+}
+
+/// `DXGKARG_SETTARGETGAMMA`
+#[repr(C)]
+pub struct Gamma {
+    target: u32,
+    _pad: u32,
+    /// `D3DDDI_GAMMARAMP_TYPE`
+    kind: u32,
+    size: usize,
+    ramp: *const u8,
+}
+
+const _: () = {
+    assert!(offset_of!(Gamma, kind) == 8);
+    assert!(offset_of!(Gamma, size) == 0x10);
+    assert!(offset_of!(Gamma, ramp) == 0x18);
+};
+
+/// `DxgkDdiSetTargetGamma`, at PASSIVE_LEVEL.
+///
+/// # Safety
+/// `gamma` as Windows gives it.
+pub(super) unsafe fn set_gamma(ctx: &mut WddmAdapterContext, gamma: &Gamma) -> NtStatusRaw {
+    if ctx.screens.is_empty() {
+        return SUCCESS;
+    }
+    let bytes = match gamma::size(gamma.kind) {
+        Some(0) => Some(&[][..]),
+        Some(size) if size <= gamma.size && !gamma.ramp.is_null() => {
+            Some(unsafe { core::slice::from_raw_parts(gamma.ramp, size) })
+        }
+        _ => None,
+    };
+    let ramp = bytes.and_then(|bytes| Ramp::new(gamma.kind, bytes));
+    let done = ramp.is_some_and(|ramp| {
+        with(ctx, |screens, card| {
+            screens.set_ramp(card, output(gamma.target), &ramp)
+        }) == Some(true)
+    });
+    // `Gamma`: target, type, bytes, whether it is done.
+    klog::record(
+        b"Gamma",
+        u64::from(gamma.target),
+        u64::from(gamma.kind),
+        gamma.size as u64,
+        u64::from(done),
+    );
+    if done {
+        SUCCESS
+    } else {
+        FAILED
+    }
 }
 
 /// `DXGKARG_SETPOINTERSHAPE`

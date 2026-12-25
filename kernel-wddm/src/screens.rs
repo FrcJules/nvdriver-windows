@@ -14,6 +14,7 @@ use core::mem::size_of;
 use core::sync::atomic::{fence, AtomicBool, AtomicU32, AtomicU64, Ordering};
 use nv_win_abi::NvStatus;
 use nv_win_core::gpu::display::evo::{self, Area, Desk, Job, Link, Memory, Methods, View, HEADS};
+use nv_win_core::gpu::display::gamma::Ramp;
 use nv_win_core::gpu::display::pointer::{self, Picture};
 use nv_win_core::gpu::display::timing::{Modes, Timing};
 use nv_win_core::gpu::MmioAccess;
@@ -167,6 +168,17 @@ struct Pointer {
     place: AtomicU32,
 }
 
+/// The gamma ramp of an output.
+struct Colours {
+    /// Room for two tables: a new one is written while the head still uses the old one.
+    memory: Option<OwnVram>,
+    room: usize,
+    /// For each room the update after which no head reads it any more.
+    free: [u32; 2],
+    /// The table of now. 0: the one that changes nothing.
+    table: u64,
+}
+
 /// Windows can change a pointer faster than the monitor shows it. With less room than this the driver would wait for the end of
 /// a picture each time, and with it the program that wants to show its next one.
 const PICTURES: usize = 4;
@@ -190,6 +202,8 @@ pub struct Screens {
     objects: u32,
     heads: [Head; HEADS],
     pointers: [Pointer; HEADS],
+    /// For each output.
+    ramps: [Colours; MAX_OUTPUTS],
     /// The number of the last update of the core channel, and of the last one known to be done.
     sent: u32,
     done: u32,
@@ -325,6 +339,9 @@ impl Screens {
                     picture: None,
                     place: AtomicU32::new(evo::pointer_place(None)),
                 });
+            }
+            for ramp in &mut (*raw).ramps {
+                (&raw mut ramp.memory).write(None);
             }
             &mut *raw
         };
@@ -672,7 +689,8 @@ impl Screens {
         }
         let (id, sor) = (o.id, o.sor);
         let mut m = Methods::new();
-        evo::head_on(&mut m, h, id, &want.mode, &want.view, self.tables());
+        let table = self.output_table(want.output);
+        evo::head_on(&mut m, h, id, &want.mode, &want.view, table);
         evo::sor(&mut m, sor.0, Some(h), sor.1);
         let shown = self.pointers.get(want.source as usize);
         evo::pointer(&mut m, h, shown.and_then(|p| p.picture));
@@ -832,6 +850,65 @@ impl Screens {
         memory.write_words(at, scratch.words());
         p.room = room;
         Some((memory.address() + at as u64, number))
+    }
+
+    /// The table that the head of this output uses.
+    fn output_table(&self, output: usize) -> u64 {
+        match self.ramps[output].table {
+            0 => self.tables() + evo::TABLE_BYTES as u64,
+            table => table,
+        }
+    }
+
+    /// The output shows its colours through this ramp from the next picture on.
+    #[inline(never)]
+    pub fn set_ramp(&mut self, card: &mut Card<'_>, output: usize, ramp: &Ramp<'_>) -> bool {
+        if output >= self.count {
+            return false;
+        }
+        let before = self.ramps[output].room;
+        if let Ramp::Default = ramp {
+            self.ramps[output].table = 0;
+        } else {
+            let room = 1 - before;
+            let free = self.ramps[output].free[room];
+            if !self.reach(card.bar0, free) || !self.write_ramp(card.own, output, room, ramp) {
+                return false;
+            }
+        }
+        let table = self.output_table(output);
+        let mut m = Methods::new();
+        let shown = self.heads.iter().enumerate();
+        let mut heads = 0;
+        for (h, _) in shown.filter(|(_, head)| head.now.is_some_and(|now| now.output == output)) {
+            evo::output_table(&mut m, h, table);
+            heads += 1;
+        }
+        let sent = heads == 0 || self.send(card.bar0, &mut m);
+        self.ramps[output].free[before] = self.sent;
+        sent
+    }
+
+    fn write_ramp(&mut self, own: &OwnMemory, output: usize, room: usize, ramp: &Ramp<'_>) -> bool {
+        let Some(mut scratch) = Scratch::new(evo::TABLE_BYTES) else {
+            return false;
+        };
+        let entries = scratch.words().as_chunks_mut::<2>().0.iter_mut();
+        for (i, entry) in entries.take(evo::TABLE_ENTRIES).enumerate() {
+            *entry = ramp.entry(i);
+        }
+        let colours = &mut self.ramps[output];
+        if colours.memory.is_none() {
+            colours.memory = OwnVram::alloc(own, 2 * evo::TABLE_BYTES);
+        }
+        let Some(memory) = &colours.memory else {
+            return false;
+        };
+        let at = room * evo::TABLE_BYTES;
+        memory.write_words(at, scratch.words());
+        colours.table = memory.address() + at as u64;
+        colours.room = room;
+        true
     }
 
     /// Moves the pointer of `source`, or takes it away. PASSIVE_LEVEL up to DISPATCH_LEVEL.

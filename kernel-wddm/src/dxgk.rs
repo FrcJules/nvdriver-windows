@@ -3474,6 +3474,8 @@ unsafe extern "system" fn dxgk_ddi_query_adapter_info(
                             out[0x1c..0x20].copy_from_slice(&most);
                             out[0x20..0x24].copy_from_slice(&7u32.to_le_bytes());
                             out[0x21f] = 0;
+                            // ColorTransformCaps: both kinds of gamma ramp, Gamma_Rgb256x3x16 and Gamma_Dxgi1.
+                            out[0x30] = 3;
                             // FlipCaps: FlipOnVSyncMmIo, FlipImmediateMmIo, FlipIndependent and DdiPresentForIFlip; and SupportDirectFlip:
                             // the pictures of a program that fills the screen go there without a copy. 621.47 14195e2ee has
                             // FlipOnVSyncWithNoWait as well, which wants flips in command buffers.
@@ -7734,8 +7736,11 @@ unsafe extern "system" fn dxgk_ddi_set_timings_from_vid_pn(
     NtStatus::SUCCESS.raw()
 }
 
-unsafe extern "system" fn dxgk_ddi_set_target_gamma(_adapter: Pvoid, _args: Pvoid) -> NtStatusRaw {
-    NtStatus::SUCCESS.raw()
+unsafe extern "system" fn dxgk_ddi_set_target_gamma(adapter: Pvoid, args: Pvoid) -> NtStatusRaw {
+    if adapter.is_null() || args.is_null() {
+        return NtStatus::INVALID_PARAMETER.raw();
+    }
+    unsafe { vidpn::set_gamma(&mut *adapter.cast(), &*args.cast()) }
 }
 
 unsafe extern "system" fn dxgk_ddi_set_target_content_type(

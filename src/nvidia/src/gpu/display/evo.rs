@@ -278,9 +278,9 @@ impl View {
     }
 }
 
-/// Head `head` sends `t` to the display `id`, from its own window, with the desktop as `view` says. `tables`: where [`table`]
-/// is.
-pub fn head_on(m: &mut Methods, head: usize, id: u32, t: &Timing, view: &View, tables: u64) {
+/// Head `head` sends `t` to the display `id`, from its own window, with the desktop as `view` says. `table`: where
+/// its [`table`] is.
+pub fn head_on(m: &mut Methods, head: usize, id: u32, t: &Timing, view: &View, table: u64) {
     let at = head as u32 * 0x400;
     let (h, v) = (&t.h, &t.v);
     let corner = |x: u32, y: u32| xy(x - 1, y - 1);
@@ -314,15 +314,17 @@ pub fn head_on(m: &mut Methods, head: usize, id: u32, t: &Timing, view: &View, t
     m.put(at + 0x2048, &[0]);
     place(m, head, view.words());
     m.put(at + 0x2218, &[0x1_0002]);
-    let table = (tables + TABLE_BYTES as u64) >> 8;
-    m.put(
-        at + 0x2280,
-        &[TABLE | 1, u32::MAX, PITCH_MEMORY, table as u32],
-    );
+    output_table(m, head, table);
     let window = 0x1000 + window_of(head) as u32 * 0x80;
     m.put(window, &[head as u32]);
     m.put(window + 4, &[0x3b7]);
     m.put(window + 0xc, &[0x0400_0400, 0x11_0000 | width]);
+}
+
+/// The table at `address` turns the numbers of the composition into those that head `head` sends.
+pub fn output_table(m: &mut Methods, head: usize, address: u64) {
+    let words = [TABLE | 1, u32::MAX, PITCH_MEMORY, (address >> 8) as u32];
+    m.put(0x2280 + head as u32 * 0x400, &words);
 }
 
 /// Head `head` shows its desktop at another place: [`View::words`].
